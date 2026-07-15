@@ -17,7 +17,7 @@ This server exposes focused Sportmonks Football API tools for search, player/tea
 - Pagination metadata (`returned`, `cap`, `possibly_more`, `date_window`) on every list-style tool so the LLM knows when results were truncated
 - Built on official Sportmonks Football API 3.0 endpoints
 - Player current-team resolution iterates candidate clubs and rejects national-team relations, so `current_team` returns the player's club rather than their country
-- Invalid ids for single-entity and fixture lookups (`get_player`, `get_team`, `get_league`, `get_coach`, `get_referee`, `get_venue`, `get_fixture_details`, `get_match_preview`) — and for `get_standings` and `get_historic_seasons` — surface as typed `not_found` errors instead of all-null rows; partial-coverage tools (`get_rivals`, `get_totw`) return a clean empty result for unknown or uncovered ids
+- Unknown ids surface as typed `not_found` errors instead of all-null rows or silent empties — across the entity lookups (`get_player`, `get_team`, `get_league`, `get_coach`, `get_referee`, `get_venue`), the fixture lookups (`get_fixture_details`, `get_match_preview`), `get_standings`, `get_historic_seasons`, `get_rivals`, and `get_totw`; partial-coverage tools still return a clean empty result for real-but-uncovered ids
 - Types and states are loaded on startup and reused for shared mappings (broad and detailed positions are resolved to readable names via this cache)
 
 ## Configuration
@@ -106,7 +106,7 @@ Point your MCP client at the compiled entrypoint (`node /absolute/path/to/dist/i
 
 ### Response shapes
 
-List-style tools (`search`, `get_matches`, `get_squad`, `get_standings`, `get_topscorers`, `get_odds`, `get_season_stats`, `get_fixture_lineup_stats`, `get_transfers`, `get_match_facts`) return a `{ data, meta }` envelope where `meta` contains `returned`, `cap`, and `possibly_more`. Use `meta.possibly_more` to detect upstream or local truncation. `get_matches` also exposes `meta.date_window` for non-live timeframes, the two stats tools (`get_season_stats`, `get_fixture_lineup_stats`) expose `meta.stat_types` with the applied stat filter, and `get_match_facts` exposes `meta.basis` and `meta.category` with the applied filters.
+List-style tools (`search`, `get_matches`, `get_squad`, `get_standings`, `get_topscorers`, `get_odds`, `get_season_stats`, `get_fixture_lineup_stats`, `get_transfers`, `get_match_facts`) return a `{ data, meta }` envelope where `meta` contains `returned`, `cap`, and `possibly_more`. Use `meta.possibly_more` to detect upstream or local truncation. `get_matches` also exposes `meta.date_window` for non-live timeframes, the two stats tools (`get_season_stats`, `get_fixture_lineup_stats`) expose `meta.stat_types` with the applied stat filter, `get_match_facts` exposes `meta.basis`, `meta.category`, and `meta.scope` with the applied filters, and `get_odds` sets `meta.empty_reason` on empty results to say why they are empty.
 
 `get_pressure_index` also returns a `{ data, meta }` envelope, but `meta` carries `returned`, `cap`, `possibly_more`, and the applied `mode`; its `data` is mode-dependent (summary aggregates or a per-minute timeline) rather than a flat list. `get_fixture_news` returns a `{ data, meta }` envelope too, with `data` carrying `prematch`/`postmatch` article arrays and `meta` = `{ timing, returned: { per type } }`. `get_rivals` returns a `{ data, meta }` envelope where `meta` = `{ team_id, returned }`. `get_commentaries` returns a `{ data, meta }` envelope where `data` is a flat list of key-moment lines (`{ minute, comment, is_goal }`) and `meta` = `{ fixture_id, returned }`. `get_totw` returns a flat object `{ league_id, round, formation, players, meta }` (the 11-player selection in `players`) where `meta` = `{ returned, scope, league_id, round_id }`.
 
@@ -195,7 +195,7 @@ Inputs:
 
 Output:
 - `{ data, meta }` envelope; each rival contains `rival_team_id`, `rival_team_name`, and `rival_short_code`. `meta` is `{ team_id, returned }`
-- Coverage is partial — a team with no rival data returns an empty list, not an error
+- Coverage is partial — a real team with no rival data returns an empty list, not an error (an unknown team id returns `not_found`)
 
 ### `get_squad`
 
@@ -253,10 +253,10 @@ Output:
 - `lineups` (when requested): each row contains `player_id`, `player_name`, `team_id`, `jersey_number`, `position`, `detailed_position`, and `type` (`lineup` or `bench`). `team_id` lets you split home vs away without inferring from order
 - `events` (when requested): each event contains `minute`, `type`, `player_name`, `related_player_name`, `result`, and `info`
 - `statistics` (when requested): grouped per team with `team_id`, `team_name`, and a `stats` object keyed by stat name
-- `predictions` (when requested): a curated object with `home_win`, `draw`, `away_win`, `btts`, `over_2_5`, and `value_bets`. Probabilities are percentages on a 0–100 scale as Sportmonks returns them; `btts` and `over_2_5` carry only the positive direction (the inverse is derivable). Each value bet contains `bet` (1X2 notation: `"1"` home, `"X"` draw, `"2"` away), `bookmaker`, `fair_odd`, `odd`, `stake`, and `is_value`. Sportmonks exposes ~35 prediction types; this include curates the four most useful (fulltime result, BTTS, over/under 2.5, value bets) — fields are `null` (or `[]`) when a type is missing
+- `predictions` (when requested): a curated object with `home_win`, `draw`, `away_win`, `btts`, `over_2_5`, and `value_bets`. Probabilities are percentages on a 0–100 scale as Sportmonks returns them; `btts` and `over_2_5` carry only the positive direction (the inverse is derivable). `value_bets` lists only bets Sportmonks flags as genuine value opportunities (`is_value` true upstream) — it is an empty array for most fixtures (~99% in practice), including fixtures where the model evaluated a candidate but found no value. Each value bet contains `bet` (1X2 notation: `"1"` home, `"X"` draw, `"2"` away), `bookmaker`, `fair_odd`, `odd`, and `stake`. Sportmonks exposes ~35 prediction types; this include curates the four most useful (fulltime result, BTTS, over/under 2.5, value bets) — fields are `null` (or `[]`) when a type is missing
 - `xg` (when requested): a list of one object per team with `team_id`, `team_name`, `xg` (Expected Goals), and `xg_on_target` (Expected Goals on Target / xGoT). Populated for finished and live fixtures with coverage; an empty array for upcoming fixtures or fixtures without xG data. Sportmonks exposes 10+ xG-family metrics; this include curates only xG and xGoT
 - `referees` (when requested): the match officials — a list of `{ referee_id, name, type }` where `type` is the resolved role (e.g. `Referee`, `1st Assistant`, `2nd Assistant`, `4th Official`, VAR). Empty when officials aren't published
-- `tv_stations` (when requested): the broadcasters showing the fixture — a list of `{ name, url }` (`url` may be `null`), with the logo image dropped. Sportmonks lists one row per station **per broadcast country**, so a global fixture can return 600+ rows for ~50 distinct channels; this include deduplicates to the unique stations and sorts them by name. Empty when no broadcasters are listed (coverage varies by competition/region)
+- `tv_stations` (when requested): the broadcasters showing the fixture **grouped by country** — an object mapping country name to a sorted list of station names, with the station's url in parentheses when it has one (e.g. `"Argentina": ["DGO (https://www.directvgo.com/)", "DIRECTV Sports"]`). Sportmonks lists one pivot row per station per broadcast country (a World Cup final carries ~400 rows / ~250 stations across ~120 countries) and duplicate channel records; this include groups, dedupes within each country, and answers "where can I watch in X" by key lookup. An empty object when no broadcasters are listed (coverage varies by competition/region)
 
 Constraint:
 - `predictions` requires a Sportmonks subscription with the predictions add-on; without it the whole call returns an `authentication_error` explaining how to retry without predictions
@@ -306,12 +306,13 @@ Inputs:
 - `limit` (optional): default `50`, max `200`
 
 Output:
-- `{ data, meta }` envelope; each entry contains `bookmaker_id`, `bookmaker_name`, `market_id`, `market_name`, `label`, `value`, `total`, `handicap`, `stopped`, and `last_updated`
+- `{ data, meta }` envelope; each entry contains `bookmaker_id`, `bookmaker_name`, `market_id`, `market_name`, `label`, `name`, `value`, `total`, `handicap`, `stopped`, and `last_updated`
+- `name` disambiguates multi-outcome markets — the scoreline for Correct Score (`"7-0"`), the player for Goalscorers/player props — when `label` alone (`1`/`2`/`Draw`, `Anytime`, `3.5`) is ambiguous; `null` when the market needs no disambiguation
 - `value`, `total`, and `handicap` are decimal strings as Sportmonks sends them; `total`/`handicap` carry the line for markets like Goal Line or Asian Handicap
-- An empty `data` array means the fixture exists but has no odds for the requested feed type and filters
+- When `data` is empty, `meta.empty_reason` says why: `fixture_has_no_odds`, `fixture_has_no_premium_odds`, `filters_matched_no_odds` (unknown or unoffered `market_id`/`bookmaker_id`), `premium_odds_not_available` (premium coverage is time-limited, so past fixtures lose it; with filters set, the filters may also be the cause), or `no_odds_returned`
 
 Built-in limits:
-- at most `limit` entries (default 50, max 200), sorted by market then bookmaker; an unfiltered fixture can carry thousands of odds upstream, so narrow with `market_id` and/or `bookmaker_id` — or raise `limit` — when `meta.possibly_more` is `true`
+- up to `limit` entries (default 50, max 200), sorted by market then bookmaker, rounded down to whole market+bookmaker blocks so a 1X2 block is not cut mid-way (`returned` can be slightly under the limit; if a single block alone exceeds the limit it is plainly sliced instead of returning nothing). An unfiltered fixture can carry thousands of odds upstream, so narrow with `market_id` and/or `bookmaker_id` — or raise `limit` — when `meta.possibly_more` is `true`
 
 Constraint:
 - `type='premium'` requires a Sportmonks subscription that includes the premium odds feed; without it the tool returns an `authentication_error` explaining the tier requirement
@@ -324,14 +325,14 @@ Inputs:
 - `entity_id` (required): player id or team id
 - `entity_type` (required): `player`, `team`
 - `season_id` (required): use `get_historic_seasons` to find one
-- `stat_types` (optional): stat names to return instead of the per-entity-type defaults, e.g. `["goals", "big_chances_created"]`
+- `stat_types` (optional): stat names to return instead of the per-entity-type defaults, e.g. `["goals", "big_chances_created"]`; unknown names are rejected with a `validation_error` naming the offenders
 
 Output:
 - `{ data, meta }` envelope; each row contains `entity_id`, `entity_name`, `entity_type`, `season_id`, `season_name`, and a `stats` object keyed by snake_case stat name
 - Player rows also contain `team` (`{ id, name }`) — a player's season stats are per club, so a mid-season transfer yields one row per club
-- Stat values mirror the upstream data: simple counters are unwrapped to plain numbers; richer stats (e.g. `goals` with penalty split, team stats with home/away splits, `rating` with average/highest/lowest) stay objects — so the same stat key can be a number for one entity and an object for another, depending on what Sportmonks tracks
+- Stat values mirror the upstream data: simple counters are unwrapped to plain numbers; richer stats (e.g. `goals` with penalty split, team stats with home/away splits, `rating` with average/highest/lowest) stay objects — so the same stat key can be a number for one entity and an object for another, depending on what Sportmonks tracks. Null subfields upstream never computes (e.g. `shots.on_target_pct`, `shot_frequency`) are stripped; a value left with a single subfield unwraps to a plain number
 - `meta` is `{ returned, cap, possibly_more, stat_types }`; `meta.stat_types` always reports the applied stat filter, whether default or user-supplied
-- An empty `data` array means the entity exists but has no statistics for that season
+- An empty `data` array means the entity exists but recorded none of the requested statistics for that season (e.g. the season has not started, or a player made no appearances)
 
 Default stat filters:
 - player: `goals`, `assists`, `minutes_played`, `appearances`, `shots_on_target`, `passes`, `key_passes`, `tackles`, `rating`
@@ -339,7 +340,7 @@ Default stat filters:
 
 Notes:
 - stat names are the snake_case of the Sportmonks type name (`"Shots On Target"` → `shots_on_target`); spellings like `"Shots On Target"` or `"shots-on-target"` are normalized automatically
-- stat availability varies by league, entity type, and data tier — and Sportmonks omits zero-value stats entirely — so a stat missing from `stats` means "not tracked or zero"; the two cases cannot be distinguished upstream. A player with no minutes in the season yields a row with an empty `stats` object
+- stat availability varies by league, entity type, and data tier — and Sportmonks omits zero-value stats entirely — so a stat missing from `stats` means "not tracked or zero"; the two cases cannot be distinguished upstream. A player with no minutes in the season (or an unstarted season) yields no row — "no stats" is always an empty `data` array
 - teams have no `shots_on_target` or `passes` stat types upstream; shots-on-target lives inside `shots` and pass numbers inside `pass_stats`
 
 ### `get_fixture_lineup_stats`
@@ -395,18 +396,20 @@ Inputs:
 - `id` (optional): team or player id to scope to
 - `entity_type` (`team` | `player`): required when `id` is provided
 - `type` (`confirmed` | `rumour`): default `confirmed`; rumours require a subscription add-on
-- `timeframe` (`latest` | `date_range`): defaults to `latest` when an `id` is provided; for an unscoped query (no `id`) it must be set explicitly
+- `timeframe` (`latest` | `date_range`): defaults to `latest` when an `id` is provided; for an unscoped query (no `id`) it must be set explicitly. Unscoped confirmed `latest` means transfers dated within the last two weeks plus already-announced moves dated up to a week ahead; a scoped query returns the team's/player's most recent transfers with no date window
 - `start_date` / `end_date` (YYYY-MM-DD): required when `timeframe=date_range`; the window must not exceed 31 days (the Sportmonks API limit for transfer date ranges)
 
 Output:
 - `{ data, meta }` envelope, max 25 results; each entry contains `id`, `player` (`{ id, name }`), `from_team` (`{ id, name }`), `to_team` (`{ id, name }`), `type` (`confirmed`/`rumour`), `transfer_kind` (resolved transfer type, e.g. `Transfer`, `Loan`, `End of loan`), `fee`, and `date`
 - `fee` is `null` for undisclosed deals (never `0`)
+- results are sorted newest-dated first (duplicated upstream rows are removed) before the 25-cap
 
 Constraints / validation:
 - requires either an `id` (with `entity_type`) or an explicit `timeframe` — a bare call with neither is rejected
 - `id` without `entity_type` is rejected
 - a `date_range` window longer than 31 days is rejected (Sportmonks caps transfer date ranges at 31 days)
 - `date_range` cannot be combined with an `id` — there is no date-scoped team/player endpoint, so the combination is rejected rather than silently ignoring the window
+- `date_range` cannot be combined with `type='rumour'` — the Sportmonks rumour between endpoint matches records by update time, not rumour date, so results would be wrong or empty
 - `type='rumour'` without the rumours add-on returns a clear `authentication_error` telling you to retry with `type='confirmed'` or upgrade
 
 Notes:
@@ -443,11 +446,11 @@ Inputs:
 
 Output:
 - `{ data, meta }` envelope; each fact has `type_id`, `category`, `participant`, `natural_language` (the sentence), and `data` (the raw object). Both the sentence and the raw data are always returned
-- `meta` is `{ returned, cap, possibly_more, basis, category }`, echoing the applied filters (`category` is `null` when no category filter is applied)
+- `meta` is `{ returned, cap, possibly_more, basis, category, scope }`, echoing the applied filters (`category` is `null` when no category filter is applied; `scope` reports which scope was served)
 
 Fixed filters (always applied):
-- only `league_matches`-scoped facts
 - only facts with a non-null `natural_language` value (filtered MCP-side across all pages)
+- `league_matches`-scoped facts when available; on cup/international fixtures (e.g. the World Cup) where league-scoped sentences are absent, falls back to `all_matches`-scoped facts — `meta.scope` reports which scope was served, and `all_matches` sentences aggregate across competitions
 
 Built-in limits / notes:
 - the raw dataset is 400-800 facts per fixture across many pages; after filtering a rich fixture yields ~85-90 facts per basis. Capped at 100 (`possibly_more` flags truncation)
@@ -485,7 +488,7 @@ Output:
 
 Built-in limits / notes:
 - always the latest TOTW (by-round and all-leagues variants are not exposed; the `round` summary tells you which round the selection is from)
-- requires the Team of the Week add-on; coverage is round-based competitions only (no knockouts/playoffs), so a league with no TOTW returns an empty `players` list with `returned 0` — a clear empty result, not an error
+- requires the Team of the Week add-on; coverage is round-based competitions only (no knockouts/playoffs), so a real league with no TOTW returns an empty `players` list with `returned 0` — a clear empty result, not an error (an unknown league id returns `not_found`)
 
 ## Resources
 

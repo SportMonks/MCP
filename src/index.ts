@@ -79,7 +79,7 @@ Behavior Notes
   ({ latitude, longitude }). A team's venue (in get_team) stays lean (name only); this standalone returns everything.
 - get_rivals returns a team's traditional rivals (per team): a '{ data, meta }' envelope where each rival has
   rival_team_id, rival_team_name, rival_short_code, and meta is '{ team_id, returned }'. Empty list when a
-  team has no rival data (coverage is partial).
+  real team has no rival data (coverage is partial); an unknown team id returns not_found.
 - get_team includes the current coach ({ id, name }); null when no active coach is recorded.
 - get_matches limits output to:
   - upcoming: 14 days ahead, max 20 fixtures
@@ -91,29 +91,44 @@ Behavior Notes
   bets and requires a subscription with the predictions add-on. The xg include returns Expected Goals
   (xG) and Expected Goals on Target (xGoT) per team; empty array for upcoming fixtures or fixtures
   without xG coverage. The referees include returns the match officials (referee_id, name, type/role).
-  The tv_stations include returns the broadcasters showing the fixture ({ name, url }), deduplicated
-  across regions (Sportmonks lists one row per station per country); empty array when none are listed.
-- get_odds returns at most 'limit' entries (default 50, max 200) sorted by market then bookmaker.
-  An unfiltered fixture can carry thousands of odds upstream, so narrow with market_id and/or
-  bookmaker_id. type='premium' requires a subscription that includes the premium odds feed.
+  The tv_stations include returns the broadcasters grouped by country — an object mapping country
+  name to a sorted list of station names (url in parentheses when present), duplicate channel records
+  collapsed; empty object when none are listed. The predictions value_bets array is filtered to
+  genuine value flags (is_value true upstream) and is empty for most fixtures.
+- get_odds returns up to 'limit' entries (default 50, max 200) sorted by market then bookmaker,
+  rounded down to whole market+bookmaker blocks — a block is not cut mid-way unless a single block
+  alone exceeds the limit — so returned can be slightly under the limit. Each entry's 'name' disambiguates multi-outcome markets (scoreline for
+  Correct Score, player for player props). An unfiltered fixture can carry thousands of odds upstream,
+  so narrow with market_id and/or bookmaker_id. type='premium' requires the premium odds feed and its
+  coverage is time-limited (past fixtures lose it). When data is empty, meta.empty_reason says why
+  (fixture_has_no_odds, fixture_has_no_premium_odds, filters_matched_no_odds,
+  premium_odds_not_available, no_odds_returned).
 - get_season_stats applies a curated default stat filter per entity type; override with
-  stat_types (snake_case names). meta.stat_types always reports the applied filter.
+  stat_types (snake_case names; unknown names are rejected with a validation error).
+  meta.stat_types always reports the applied filter. Null subfields upstream never computes are
+  stripped; an empty data array means the entity recorded none of the requested stats that season
+  (e.g. the season has not started).
 - get_fixture_lineup_stats defaults to goals, assists, minutes_played per player; override with
-  stat_types. Sportmonks omits zero-value stats, so missing means not-tracked or zero.
+  stat_types (unknown names are rejected with a validation error). Sportmonks omits zero-value
+  stats, so missing means not-tracked or zero.
 - get_pressure_index returns the per-minute Pressure Index for a fixture. mode='summary' (default)
   gives per-team peak/average/dominance share plus swing minutes; mode='timeline' gives the cleaned
   per-minute series. Empty series for upcoming fixtures or fixtures without pressure data.
 - get_transfers covers latest market activity, team/player transfers, and date-range queries
-  (max 31-day window — the Sportmonks limit), for confirmed transfers or rumours (type='rumour'
-  needs an add-on). Capped at 25. An unscoped query (no id) must set timeframe explicitly; a
-  scoped query defaults to latest.
+  (max 31-day window — the Sportmonks limit; confirmed only — the rumour feed cannot be
+  date-filtered), for confirmed transfers or rumours (type='rumour' needs an add-on).
+  For an UNSCOPED confirmed query, timeframe='latest' means transfers dated within the last two
+  weeks plus announced moves dated up to a week ahead; a scoped query returns the team's/player's
+  most recent transfers with no date window. Results are sorted newest-dated first and capped at
+  25. An unscoped query (no id) must set timeframe explicitly; a scoped query defaults to latest.
 - get_fixture_news returns pre-match previews and/or post-match reports for a fixture (timing
   prematch/postmatch/both, default prematch). Pre-match coverage is limited to top European
   competitions; a fixture with no news returns empty arrays, not an error.
 - get_match_facts returns curated match insights for a fixture. basis (h2h | team) is required;
-  optional category filter. Always league_matches-scoped with non-null natural_language; each fact
-  carries both the sentence and raw data. Capped at 100. statistic_comparisons is team-only;
-  requires the Match Facts add-on; coverage varies by league.
+  optional category filter. Facts carry a non-null natural_language sentence plus raw data,
+  league_matches-scoped when available with an all_matches fallback on cup/international fixtures
+  (meta.scope reports which; all_matches sentences aggregate across competitions). Capped at 100.
+  statistic_comparisons is team-only; requires the Match Facts add-on; coverage varies by league.
 - get_commentaries returns a fixture's key commentary moments — goals and cards (the is_important
   lines) sorted chronologically. Returns a '{ data, meta }' envelope where each line is
   '{ minute, comment, is_goal }' (minute folds stoppage time as "45+9"; is_goal is true for a goal,
@@ -125,7 +140,8 @@ Behavior Notes
   rating }' sorted by formation_position (goalkeeper first); formation and the round summary
   ({ id, name, starting_at, ending_at, finished }) sit at the top level; meta is
   '{ returned, scope, league_id, round_id }'. Requires the Team of the Week add-on; round-based
-  competitions only, so a league with no TOTW returns an empty players list (not an error).
+  competitions only, so a real league with no TOTW returns an empty players list (not an error);
+  an unknown league id returns not_found.
 
 Related Resources
 - sportmonks://documentation: this overview.
@@ -139,7 +155,7 @@ Official References
 - Best practices: https://docs.sportmonks.com/v3/welcome/best-practices
 `.trim();
 
-const SPORTMONKS_SERVER_VERSION = "1.4.0";
+const SPORTMONKS_SERVER_VERSION = "1.5.0";
 const MAX_SEARCH_RESULTS = 25;
 const MAX_MATCH_RESULTS = 20;
 const DEFAULT_ODDS_RESULTS = 50;
@@ -208,6 +224,13 @@ const MAX_PRESSURE_SWINGS = 5;
 // error. (The originating ticket assumed a 6-month window; the real API is 31 days.)
 const MAX_TRANSFER_RESULTS = 25;
 const MAX_TRANSFER_RANGE_DAYS = 31;
+// timeframe=latest window for confirmed transfers: the /transfers/latest feed
+// is ordered by updated_at and floods with backfilled historical rows, so
+// "latest" is served from the date-filtered between endpoint instead — the
+// last two weeks plus a week of already-announced future-dated moves
+// (21 days total, well under MAX_TRANSFER_RANGE_DAYS).
+const TRANSFER_LATEST_BACK_DAYS = 14;
+const TRANSFER_LATEST_FORWARD_DAYS = 7;
 
 // A fixture carries 400-800 raw match facts across many pages; after the fixed
 // filters (scope=league_matches, natural_language!=null) a rich fixture yields
@@ -872,6 +895,7 @@ async function fetchAllPages(
 function setReferenceData(typeRecords: JsonRecord[], stateRecords: JsonRecord[]) {
   typeLookupById.clear();
   stateLookupById.clear();
+  knownStatTypeKeys = null;
 
   for (const record of typeRecords) {
     const id = getNumber(record, ["id"]);
@@ -1000,6 +1024,8 @@ interface ListMeta {
   stat_types?: string[];
   basis?: string;
   category?: string[] | null;
+  scope?: string;
+  empty_reason?: string;
 }
 
 function buildListMeta(
@@ -1167,6 +1193,39 @@ function resolveStatTypeIds(statTypes: string[]) {
     }
   }
   return ids;
+}
+
+// Snake-cased labels of every cached core type, for validating user-supplied
+// stat_types names. Built lazily (uses the same label precedence as
+// resolveStatTypeIds) and invalidated whenever the reference data reloads.
+let knownStatTypeKeys: Set<string> | null = null;
+
+function getKnownStatTypeKeys() {
+  if (knownStatTypeKeys === null) {
+    knownStatTypeKeys = new Set<string>();
+    for (const typeLookup of typeLookupById.values()) {
+      const label = typeLookup.name ?? typeLookup.code ?? typeLookup.developerName;
+      if (label !== null) {
+        knownStatTypeKeys.add(toSnakeCaseKey(label));
+      }
+    }
+  }
+  return knownStatTypeKeys;
+}
+
+function assertKnownStatTypes(statTypes: string[], examples: string[]) {
+  // A typo'd stat name would otherwise be dropped silently and the missing key
+  // read as "not tracked or zero" — a confidently wrong conclusion. Fail fast
+  // and name the offenders instead.
+  const known = getKnownStatTypeKeys();
+  const unknown = statTypes.filter((name) => !known.has(name));
+  if (unknown.length > 0) {
+    throw new SportmonksToolError(
+      "validation_error",
+      `Unknown stat type name(s): ${unknown.join(", ")}. Stat names are the snake_case of Sportmonks type names.`,
+      `Remove or correct the unknown entries and call the tool again. Common valid names: ${examples.join(", ")}.`,
+    );
+  }
 }
 
 function normalizeLookupToken(value: string | null) {
@@ -1414,7 +1473,10 @@ function mapOdd(record: unknown) {
   // value/total/handicap stay as the strings Sportmonks sends ("19.00", "2.5",
   // "-1.5") so no formatting or precision is lost. total and handicap are what
   // make lines like Goal Line or Asian Handicap readable: label "Over" with
-  // value "2.03" only means something next to total "2.5".
+  // value "2.03" only means something next to total "2.5". name disambiguates
+  // multi-outcome markets — the scoreline for Correct Score ("7-0"), the
+  // player for Goalscorers/player props — when label alone (1/2/Draw,
+  // Anytime, 3.5) is ambiguous.
   return {
     bookmaker_id: getNumber(record, ["bookmaker_id"]),
     bookmaker_name: getPreferredName(readPath(record, ["bookmaker"])),
@@ -1423,6 +1485,7 @@ function mapOdd(record: unknown) {
       getPreferredName(readPath(record, ["market"])) ??
       getString(record, ["market_description"]),
     label: getString(record, ["label"]),
+    name: getString(record, ["name"]),
     value: getString(record, ["value"]),
     total: getString(record, ["total"]),
     handicap: getString(record, ["handicap"]),
@@ -1689,12 +1752,16 @@ function mapRival(record: unknown) {
 }
 
 async function fetchRivals(teamId: number) {
-  // Rivals are a tiny per-team list (no pagination/cap). A team with no rival
-  // data returns an empty list, not an error (coverage is partial).
+  // Rivals are a tiny per-team list (no pagination/cap). A real team with no
+  // rival data returns an empty list (coverage is partial); Sportmonks also
+  // returns 200 + [] for unknown team ids, so probe the team on the empty
+  // path to surface not_found instead of a misleading empty success.
   const payload = await apiRequest(`/rivals/teams/${teamId}`, { include: "rival" });
-  const data = getResponseItems(payload)
-    .map(mapRival)
-    .filter((rival) => rival.rival_team_id !== null);
+  const rows = getResponseItems(payload);
+  if (rows.length === 0) {
+    await getEntityReference(teamId, "team");
+  }
+  const data = rows.map(mapRival).filter((rival) => rival.rival_team_id !== null);
 
   return { data, meta: { team_id: teamId, returned: data.length } };
 }
@@ -1927,9 +1994,10 @@ async function fetchFixtureDetails(
     if (entry === "referees") {
       return ["referees.referee"];
     }
-    // tvStations comes back as pivot rows; nest tvStation for name/url.
+    // tvStations comes back as pivot rows; nest tvStation for name/url and
+    // country so the output can group broadcasters by country.
     if (entry === "tv_stations") {
-      return ["tvStations.tvStation"];
+      return ["tvStations.tvStation", "tvStations.country"];
     }
     return [entry];
   });
@@ -2135,14 +2203,22 @@ async function fetchFixtureDetails(
     const fulltimeResult = predictionByType(PREDICTION_TYPE_FULLTIME_RESULT);
     const btts = predictionByType(PREDICTION_TYPE_BTTS);
     const overUnder = predictionByType(PREDICTION_TYPE_OVER_UNDER_2_5);
+    // Sportmonks emits a valuebet row for nearly every covered fixture, but
+    // only ~1% carry is_value:true — the rest are the model's best candidate
+    // that it judged NOT to be value. Under a field named value_bets those
+    // rows are misinformation, so keep only genuine value flags (empty array
+    // is the norm).
     const valueBets = rows.filter(
-      (row) => getNumber(row, ["type_id"]) === PREDICTION_TYPE_VALUEBET,
+      (row) =>
+        getNumber(row, ["type_id"]) === PREDICTION_TYPE_VALUEBET &&
+        getBoolean(row, ["predictions", "is_value"]) === true,
     );
 
     // Probabilities are percentages on a 0-100 scale, exactly as Sportmonks
     // returns them. btts and over_2_5 carry only the positive direction
-    // ('yes'); the inverse is derivable. value_bets keeps the upstream fields:
-    // 'bet' uses 1X2 notation ("1" home, "X" draw, "2" away).
+    // ('yes'); the inverse is derivable. value_bets 'bet' uses 1X2 notation
+    // ("1" home, "X" draw, "2" away); is_value is dropped since it is always
+    // true after the filter.
     response.predictions = {
       home_win: getNumber(fulltimeResult, ["predictions", "home"]),
       draw: getNumber(fulltimeResult, ["predictions", "draw"]),
@@ -2155,7 +2231,6 @@ async function fetchFixtureDetails(
         fair_odd: getNumber(row, ["predictions", "fair_odd"]),
         odd: getNumber(row, ["predictions", "odd"]),
         stake: getNumber(row, ["predictions", "stake"]),
-        is_value: getBoolean(row, ["predictions", "is_value"]),
       })),
     };
   }
@@ -2177,28 +2252,37 @@ async function fetchFixtureDetails(
   }
 
   if (includes.includes("tv_stations")) {
-    // The tvStations include returns pivot rows — one per station PER broadcast
-    // country — so a single channel repeats dozens of times (a global fixture
-    // can have 600+ rows but only ~50 distinct channels). Dedupe by station id
-    // and curate to { name, url }; the logo image_path is dropped. Sorted by
-    // name for stable output. Empty when no broadcasters are listed.
-    const byStation = new Map<number, { name: string | null; url: string | null }>();
+    // The tvStations include returns pivot rows — one per station PER
+    // broadcast country (a World Cup final carries ~400 rows / ~250 distinct
+    // stations). Group by country so the output directly answers "where can I
+    // watch in X" — measured smaller than a flat deduped list on the same
+    // fixture — and dedupe station names within each country bucket (upstream
+    // carries duplicate records for some channels, e.g. the same channel as
+    // both a 'tv' and a 'channel' entry). Stations with a url keep it in
+    // parentheses; countries and names sorted; {} when none are listed.
+    const byCountry = new Map<string, Map<string, { name: string; url: string | null }>>();
     for (const row of toRecordArray(readPath(fixture, ["tvstations"]))) {
       const station = readPath(row, ["tvstation"]);
-      const stationId = getNumber(station, ["id"]) ?? getNumber(row, ["tvstation_id"]);
-      if (stationId === null) continue;
-      const entry = { name: getString(station, ["name"]), url: getString(station, ["url"]) };
-      const existing = byStation.get(stationId);
-      // First row for a station wins, but a later row that resolves the nested
-      // station upgrades a nameless placeholder left by an earlier row whose
-      // station relation didn't expand (order of pivot rows isn't guaranteed).
-      if (!existing || (existing.name === null && entry.name !== null)) {
-        byStation.set(stationId, entry);
+      const name = getString(station, ["name"]);
+      if (name === null) continue;
+      const country = getPreferredName(readPath(row, ["country"])) ?? "Unknown";
+      const url = getString(station, ["url"]);
+      const nameKey = name.toLowerCase().replace(/\s+/g, " ").trim();
+      const bucket = byCountry.get(country) ?? new Map<string, { name: string; url: string | null }>();
+      const existing = bucket.get(nameKey);
+      // Prefer the duplicate that carries a url.
+      if (existing === undefined || (url !== null && existing.url === null)) {
+        bucket.set(nameKey, { name, url });
       }
+      byCountry.set(country, bucket);
     }
-    response.tv_stations = [...byStation.values()].sort(
-      (left, right) => (left.name ?? "").localeCompare(right.name ?? ""),
-    );
+    const grouped: Record<string, string[]> = {};
+    for (const country of [...byCountry.keys()].sort((left, right) => left.localeCompare(right))) {
+      grouped[country] = [...byCountry.get(country)!.values()]
+        .map((entry) => (entry.url !== null ? `${entry.name} (${entry.url})` : entry.name))
+        .sort((left, right) => left.localeCompare(right));
+    }
+    response.tv_stations = grouped;
   }
 
   return response;
@@ -2386,6 +2470,39 @@ async function assertFixtureExists(fixtureId: number) {
   }
 }
 
+async function getFixtureOddsFlags(fixtureId: number) {
+  // Same id-less-placeholder guard as assertFixtureExists, but also reads the
+  // fixture's has_odds/has_premium_odds hints so an empty odds result can say
+  // why. `select` keeps the probe tiny. The flags are upstream heuristics
+  // (has_premium_odds stays true after premium retention expires), so callers
+  // should treat them as hints, not guarantees.
+  const notFound = new SportmonksToolError(
+    "not_found",
+    `Fixture ${fixtureId} was not found in Sportmonks.`,
+    "Verify the fixture id is correct and available in your Sportmonks subscription. Use get_matches to find a valid fixture id.",
+  );
+
+  let payload: unknown;
+  try {
+    payload = await apiRequest(`/fixtures/${fixtureId}`, { select: "id,has_odds,has_premium_odds" });
+  } catch (error) {
+    if (error instanceof SportmonksToolError && error.kind === "not_found") {
+      throw notFound;
+    }
+    throw error;
+  }
+
+  const fixture = getResponseItems(payload)[0] ?? null;
+  if (getNumber(fixture, ["id"]) === null) {
+    throw notFound;
+  }
+
+  return {
+    hasOdds: getBoolean(fixture, ["has_odds"]),
+    hasPremiumOdds: getBoolean(fixture, ["has_premium_odds"]),
+  };
+}
+
 async function fetchOdds(
   fixtureId: number,
   type: OddsFeedType,
@@ -2432,11 +2549,30 @@ async function fetchOdds(
   const rows = getResponseItems(payload).map(mapOdd).filter(isUsableOddsRow);
 
   if (rows.length === 0) {
-    // Sportmonks returns 200 with empty data both for unknown fixtures and for
-    // fixtures that simply carry no odds (or none matching the filters), so
-    // disambiguate before reporting an empty result.
-    await assertFixtureExists(fixtureId);
-    return { data: rows, meta: buildListMeta(0, limit, false) };
+    // Sportmonks returns 200 with empty data for unknown fixtures, fixtures
+    // with no odds, filters that match nothing, AND premium feeds without
+    // data — all byte-identical upstream. Probe the fixture (also catching
+    // unknown ids) and use its has_odds/has_premium_odds hints to say WHY
+    // the result is empty.
+    const flags = await getFixtureOddsFlags(fixtureId);
+    const hasFeedOdds = type === "premium" ? flags.hasPremiumOdds : flags.hasOdds;
+    const filtered = marketId !== undefined || bookmakerId !== undefined;
+    const meta = buildListMeta(0, limit, false);
+    // premium ambiguity wins over the filters case: premium coverage is
+    // time-limited, so an expired feed with filters set would otherwise blame
+    // the filters — with filters set, premium_odds_not_available may also
+    // mean the filters matched nothing.
+    meta.empty_reason =
+      hasFeedOdds !== true
+        ? type === "premium"
+          ? "fixture_has_no_premium_odds"
+          : "fixture_has_no_odds"
+        : type === "premium"
+          ? "premium_odds_not_available"
+          : filtered
+            ? "filters_matched_no_odds"
+            : "no_odds_returned";
+    return { data: rows, meta };
   }
 
   // The odds endpoints return the full set in one response (no pagination;
@@ -2453,8 +2589,26 @@ async function fetchOdds(
     return (left.label ?? "").localeCompare(right.label ?? "");
   });
 
+  // Cap at whole (market, bookmaker) blocks: a blind slice can cut a 1X2
+  // block after Away/Draw and silently drop the Home price, presenting a
+  // bookmaker as if it only quotes two outcomes. Walk the cut back to the
+  // last complete block; if a single block alone exceeds the limit, fall
+  // back to a plain slice rather than return nothing.
+  let cut = Math.min(limit, rows.length);
+  while (
+    cut > 0 &&
+    cut < rows.length &&
+    rows[cut].market_id === rows[cut - 1].market_id &&
+    rows[cut].bookmaker_id === rows[cut - 1].bookmaker_id
+  ) {
+    cut--;
+  }
+  if (cut === 0) {
+    cut = Math.min(limit, rows.length);
+  }
+
   const upstreamHasMore = getBoolean(payload, ["pagination", "has_more"]);
-  const data = rows.slice(0, limit);
+  const data = rows.slice(0, cut);
   const truncatedHere = rows.length > data.length;
   return {
     data,
@@ -2475,16 +2629,22 @@ async function getOdds(
 
 function getSeasonStatValue(detail: unknown): unknown {
   // Detail values are heterogeneous: {total: 43}, {value: "7.01"},
-  // {count, average}, {all/home/away splits}, ... Unwrap single-key objects
-  // holding a scalar so the common case reads as a plain number; keep
-  // multi-key objects raw because every key carries information.
+  // {count, average}, {all/home/away splits}, ... Null subfields are stripped
+  // first: upstream declares keys its pipeline never computes (e.g.
+  // shots.on_target_pct and shot_frequency are always null) and exporting
+  // them reads as an MCP defect. Then unwrap single-key objects holding a
+  // scalar so the common case reads as a plain number; keep multi-key objects
+  // raw because every remaining key carries information.
   const value = readPath(detail, ["value"]);
   if (isRecord(value)) {
-    const keys = Object.keys(value);
-    if (keys.length === 1 && isScalar(value[keys[0]])) {
-      return value[keys[0]];
+    const entries = Object.entries(value).filter(([, subValue]) => subValue !== null);
+    if (entries.length === 0) {
+      return null;
     }
-    return value;
+    if (entries.length === 1 && isScalar(entries[0][1])) {
+      return entries[0][1];
+    }
+    return Object.fromEntries(entries);
   }
 
   return isScalar(value) ? value : null;
@@ -2507,7 +2667,14 @@ function mapSeasonStatsRow(
       continue;
     }
 
-    stats[key] = getSeasonStatValue(detail);
+    // An all-null value object strips to null — no information; skip it so a
+    // row carrying only never-computed stats still counts as empty.
+    const value = getSeasonStatValue(detail);
+    if (value === null) {
+      continue;
+    }
+
+    stats[key] = value;
   }
 
   const entity =
@@ -2546,6 +2713,12 @@ async function fetchSeasonStats(
 ) {
   const appliedStatTypes =
     statTypes ?? (entityType === "player" ? DEFAULT_PLAYER_STAT_TYPES : DEFAULT_TEAM_STAT_TYPES);
+  if (statTypes !== undefined) {
+    assertKnownStatTypes(
+      appliedStatTypes,
+      entityType === "player" ? DEFAULT_PLAYER_STAT_TYPES : DEFAULT_TEAM_STAT_TYPES,
+    );
+  }
 
   const endpoint =
     entityType === "player"
@@ -2580,7 +2753,14 @@ async function fetchSeasonStats(
 
   const rows = items
     .map((record) => mapSeasonStatsRow(record, entityType, appliedStatTypes))
-    .filter((row) => row.entity_id !== null || row.season_id !== null);
+    .filter((row) => row.entity_id !== null || row.season_id !== null)
+    // Upstream pre-creates statistic rows for unstarted seasons (and pads
+    // rows with stats outside the requested filter); a row whose stats
+    // object is empty restates the inputs while inviting the "missing means
+    // zero" misreading — drop it so "no stats" is always data: [] as
+    // documented. Upstream returning the row already proves the entity
+    // exists, so no extra existence probe is needed on this path.
+    .filter((row) => Object.keys(row.stats as Record<string, unknown>).length > 0);
 
   const upstreamHasMore = getBoolean(payload, ["pagination", "has_more"]);
   const data = rows.slice(0, MAX_SEASON_STATS_ROWS);
@@ -2607,6 +2787,16 @@ async function fetchFixtureLineupStats(
   statTypes?: string[],
 ) {
   const appliedStatTypes = statTypes ?? DEFAULT_LINEUP_STAT_TYPES;
+  if (statTypes !== undefined) {
+    assertKnownStatTypes(appliedStatTypes, [
+      ...DEFAULT_LINEUP_STAT_TYPES,
+      "rating",
+      "passes",
+      "tackles",
+      "shots_total",
+      "saves",
+    ]);
+  }
   const statTypeIds = resolveStatTypeIds(appliedStatTypes);
 
   // An unfiltered fixture carries ~900 detail rows across ~60 stat types, so
@@ -2948,9 +3138,19 @@ function resolveTransferEndpoint(
     return `${base}/between/${startDate}/${endDate}`;
   }
 
-  // Latest market activity. Confirmed transfers have a dedicated /latest
-  // endpoint; rumours don't, so fall back to the (cap-bounded) full feed.
-  return type === "rumour" ? base : `${base}/latest`;
+  // Latest market activity. The /transfers/latest feed is ordered by
+  // updated_at, so backfills of historical transfers flood its top — use the
+  // date-filtered between window instead (upstream sorts it by transfer date
+  // descending). Rumours have no /latest and their between endpoint matches
+  // on update time (see the rumour+date_range guard), so use the bare feed;
+  // the caller requests it in descending insertion order.
+  if (type === "rumour") {
+    return base;
+  }
+  const today = startOfLocalDay();
+  const start = getLocalDateString(addDays(today, -TRANSFER_LATEST_BACK_DAYS));
+  const end = getLocalDateString(addDays(today, TRANSFER_LATEST_FORWARD_DAYS));
+  return `${base}/between/${start}/${end}`;
 }
 
 async function fetchTransfers(params: {
@@ -2970,12 +3170,23 @@ async function fetchTransfers(params: {
     params.endDate,
   );
 
+  // Scoped team/player feeds are ordered by updated_at upstream (backfills
+  // interleave decade-old rows) and their pagination is broken — page 2+
+  // repeats rows and has_more never goes false — so take a single wide page
+  // and select the newest rows MCP-side. Do NOT "fix" this with a page walk.
+  const scoped = params.id !== undefined;
+  const requestParams: Record<string, ParamValue> = {
+    include: "player;fromteam;toteam",
+    per_page: scoped ? 50 : MAX_TRANSFER_RESULTS,
+  };
+  // The bare rumour feed default-sorts by id ascending (oldest first); flip it.
+  if (params.type === "rumour" && !scoped) {
+    requestParams.order = "desc";
+  }
+
   let payload: unknown;
   try {
-    payload = await apiRequest(endpoint, {
-      include: "player;fromteam;toteam",
-      per_page: MAX_TRANSFER_RESULTS,
-    });
+    payload = await apiRequest(endpoint, requestParams);
   } catch (error) {
     // Rumours are a separate add-on; surface a clear, actionable error rather
     // than the generic auth message when the subscription lacks them.
@@ -2996,11 +3207,26 @@ async function fetchTransfers(params: {
 
   const upstreamHasMore = getBoolean(payload, ["pagination", "has_more"]);
   const items = getResponseItems(payload);
-  const data = items
-    .slice(0, MAX_TRANSFER_RESULTS)
+
+  // Dedupe by id (the scoped endpoints can repeat rows even within one page)
+  // and sort newest-dated first (tie-break id desc) so the cap keeps the most
+  // recent transfers regardless of the feed's update-time ordering.
+  const seenIds = new Set<number>();
+  const rows = items
     .map((record) => mapTransfer(record, params.type))
-    .filter((row) => row.id !== null);
-  const truncatedHere = items.length > data.length;
+    .filter((row) => {
+      if (row.id === null || seenIds.has(row.id)) return false;
+      seenIds.add(row.id);
+      return true;
+    })
+    .sort((left, right) => {
+      const byDate = String(right.date ?? "").localeCompare(String(left.date ?? ""));
+      if (byDate !== 0) return byDate;
+      return (right.id ?? 0) - (left.id ?? 0);
+    });
+
+  const data = rows.slice(0, MAX_TRANSFER_RESULTS);
+  const truncatedHere = rows.length > data.length;
   return {
     data,
     meta: buildListMeta(data.length, MAX_TRANSFER_RESULTS, upstreamHasMore === true || truncatedHere),
@@ -3120,6 +3346,7 @@ async function fetchMatchFacts(
   }
 
   const categoryFilter = categories.length > 0 ? new Set<string>(categories) : null;
+  let appliedScope = "league_matches";
 
   const buildMeta = (returned: number, possiblyMore: boolean): ListMeta => ({
     returned,
@@ -3127,6 +3354,7 @@ async function fetchMatchFacts(
     possibly_more: possiblyMore,
     basis,
     category: categoryFilter ? [...categories] : null,
+    scope: appliedScope,
   });
 
   // The endpoint offers no basis/scope/category filter (only matchFactTypes),
@@ -3146,15 +3374,33 @@ async function fetchMatchFacts(
     throw error;
   }
 
-  // Fixed filters: league_matches scope, non-null natural_language, requested
-  // basis; then the optional category filter.
-  const filtered = allFacts.filter((fact) => {
-    if (getString(fact, ["scope"]) !== "league_matches") return false;
-    if (getString(fact, ["natural_language"]) === null) return false;
-    if (getString(fact, ["basis"]) !== basis) return false;
-    if (categoryFilter && !categoryFilter.has(getString(fact, ["category"]) ?? "")) return false;
-    return true;
-  });
+  // Fixed filters: non-null natural_language, requested basis, optional
+  // category — scoped to league_matches when available. On cup/international
+  // fixtures (e.g. the World Cup) Sportmonks only writes natural_language
+  // sentences on all_matches-scoped h2h facts, so a fixed league_matches
+  // filter would empty them; fall back to all_matches when league-scoped
+  // facts are absent, and report which scope was served via meta.scope.
+  const factsInScope = (scope: string, applyCategory: boolean) =>
+    allFacts.filter((fact) => {
+      if (getString(fact, ["scope"]) !== scope) return false;
+      if (getString(fact, ["natural_language"]) === null) return false;
+      if (getString(fact, ["basis"]) !== basis) return false;
+      if (applyCategory && categoryFilter && !categoryFilter.has(getString(fact, ["category"]) ?? "")) {
+        return false;
+      }
+      return true;
+    });
+
+  // Decide the scope BEFORE applying the category filter, so a category that
+  // happens to match nothing on a league fixture cannot silently substitute
+  // cross-competition facts — the fallback is a fixture-level property.
+  if (
+    factsInScope("league_matches", false).length === 0 &&
+    factsInScope("all_matches", false).length > 0
+  ) {
+    appliedScope = "all_matches";
+  }
+  const filtered = factsInScope(appliedScope, true);
 
   if (allFacts.length === 0) {
     // No facts at all — distinguish an unknown fixture from one with no Match
@@ -3248,12 +3494,16 @@ async function fetchTotw(leagueId: number) {
   // Latest Team of the Week for a league: 11 rows, returned unordered, each
   // repeating the same formation and round. Sort by formation_position
   // (goalkeeper first) and surface formation/round once at the top level. A
-  // league with no TOTW (knockout, uncovered, or beta gap) comes back as 200
-  // with an empty array — return an empty result, not an error.
+  // real league with no TOTW (knockout, uncovered, or beta gap) returns an
+  // empty result; Sportmonks also returns 200 + [] for unknown league ids,
+  // so probe the league on the empty path to surface not_found instead.
   const payload = await apiRequest(`/team-of-the-week/leagues/${leagueId}/latest`, {
     include: "player;team;round",
   });
   const rows = getResponseItems(payload);
+  if (rows.length === 0) {
+    await getEntityReference(leagueId, "league");
+  }
   const players = rows
     .map(mapTotwPlayer)
     .sort((left, right) => (left.formation_position ?? 0) - (right.formation_position ?? 0));
@@ -3479,7 +3729,7 @@ const tools: ToolDefinition[] = [
   {
     name: "get_rivals",
     description:
-      "Gets a team's traditional rivals — a short list of rival clubs (e.g. Liverpool → Manchester United). Per team. Each rival has rival_team_id, rival_team_name, and rival_short_code. Coverage is partial: a team with no rival data returns an empty list (not an error).",
+      "Gets a team's traditional rivals — a short list of rival clubs (e.g. Liverpool → Manchester United). Per team. Each rival has rival_team_id, rival_team_name, and rival_short_code. Coverage is partial: a real team with no rival data returns an empty list (not an error); an unknown team id returns not_found.",
     inputSchema: {
       type: "object",
       properties: {
@@ -3578,7 +3828,7 @@ const tools: ToolDefinition[] = [
   {
     name: "get_fixture_details",
     description:
-      "Gets detailed fixture data with optional whitelisted expansions for lineups, events, statistics, predictions, xg, referees, and tv_stations. Predictions return curated match probabilities (percentages, 0-100) and value bets, and require a Sportmonks subscription with the predictions add-on. The xg include returns Expected Goals (xG) and Expected Goals on Target (xGoT) per team for finished and live fixtures; it is an empty array for upcoming fixtures or fixtures without xG coverage. The referees include returns the match officials, each with referee_id, name, and type (role, e.g. Referee, 1st Assistant, 4th Official). The tv_stations include returns the broadcasters showing the fixture as { name, url }, deduplicated across regions; an empty array when none are listed.",
+      "Gets detailed fixture data with optional whitelisted expansions for lineups, events, statistics, predictions, xg, referees, and tv_stations. Predictions return curated match probabilities (percentages, 0-100) plus value_bets filtered to genuine value flags (is_value true upstream) — an empty value_bets array is the norm (~99% of fixtures) — and require a Sportmonks subscription with the predictions add-on. The xg include returns Expected Goals (xG) and Expected Goals on Target (xGoT) per team for finished and live fixtures; it is an empty array for upcoming fixtures or fixtures without xG coverage. The referees include returns the match officials, each with referee_id, name, and type (role, e.g. Referee, 1st Assistant, 4th Official). The tv_stations include returns the broadcasters showing the fixture grouped by country — an object mapping country name to a sorted list of station names (with the station's url in parentheses when it has one), duplicate channel records collapsed; an empty object when none are listed.",
     inputSchema: {
       type: "object",
       properties: {
@@ -3682,7 +3932,7 @@ const tools: ToolDefinition[] = [
   {
     name: "get_odds",
     description:
-      "Gets pre-match or premium betting odds for a fixture. An unfiltered fixture can carry thousands of odds entries upstream, so results are capped at 'limit' (default 50, max 200; sorted by market, then bookmaker); narrow with market_id and/or bookmaker_id or raise the limit when meta.possibly_more is true. An empty data array means the fixture exists but has no odds for the requested feed type and filters.",
+      "Gets pre-match or premium betting odds for a fixture. An unfiltered fixture can carry thousands of odds entries upstream, so results are capped at up to 'limit' entries (default 50, max 200; sorted by market, then bookmaker) rounded down to whole market+bookmaker blocks so a 1X2 block is not cut mid-way (unless a single block alone exceeds the limit, in which case it is plainly sliced) — returned can be slightly under the limit; key off meta.possibly_more. Narrow with market_id and/or bookmaker_id or raise the limit. Each entry's 'name' disambiguates multi-outcome markets (the scoreline for Correct Score, the player for Goalscorers/player props). When data is empty, meta.empty_reason says why: fixture_has_no_odds, fixture_has_no_premium_odds, filters_matched_no_odds (unknown or unoffered market_id/bookmaker_id), premium_odds_not_available (premium coverage is time-limited, so past fixtures lose it; with filters set, the filters may also be the cause), or no_odds_returned.",
     inputSchema: {
       type: "object",
       properties: {
@@ -3729,7 +3979,7 @@ const tools: ToolDefinition[] = [
   {
     name: "get_season_stats",
     description:
-      "Gets seasonal statistics for a player or team. A curated default stat filter is applied per entity type (player: goals, assists, minutes_played, appearances, shots_on_target, passes, key_passes, tackles, rating; team: goals, goals_conceded, team_wins, team_draws, team_lost, cleansheets, shots, pass_stats, ball_possession). Override with stat_types using snake_case stat names. A stat missing from the stats object means it is not tracked for the entity's league or data tier, or its value is zero — Sportmonks omits zero-value stats. An empty data array means the entity exists but has no statistics for that season — verify season ids with get_historic_seasons.",
+      "Gets seasonal statistics for a player or team. A curated default stat filter is applied per entity type (player: goals, assists, minutes_played, appearances, shots_on_target, passes, key_passes, tackles, rating; team: goals, goals_conceded, team_wins, team_draws, team_lost, cleansheets, shots, pass_stats, ball_possession). Override with stat_types using snake_case stat names. Unknown stat names are rejected with a validation error. A stat missing from the stats object means it is not tracked for the entity's league or data tier, or its value is zero — Sportmonks omits zero-value stats (null subfields upstream never computes are stripped). An empty data array means the entity exists but recorded none of the requested statistics for that season (e.g. the season has not started, or a player made no appearances) — verify season ids with get_historic_seasons.",
     inputSchema: {
       type: "object",
       properties: {
@@ -3767,7 +4017,7 @@ const tools: ToolDefinition[] = [
   {
     name: "get_fixture_lineup_stats",
     description:
-      "Gets player-level statistics for a fixture (both squads including bench). Defaults to goals, assists, and minutes_played per player; override with stat_types using snake_case stat names (e.g. ['rating', 'passes']). Sportmonks omits zero-value stats, so a stat missing from a player's stats object means not-tracked or zero; under the default filter (which includes minutes_played) a bench player with an empty stats object did not come on. An empty data array means the fixture exists but has no lineup data (not announced yet, or not covered for the league) — or, when player_ids is set, that none of the requested players are in the lineups.",
+      "Gets player-level statistics for a fixture (both squads including bench). Defaults to goals, assists, and minutes_played per player; override with stat_types using snake_case stat names (e.g. ['rating', 'passes']); unknown names are rejected with a validation error. Sportmonks omits zero-value stats, so a stat missing from a player's stats object means not-tracked or zero; under the default filter (which includes minutes_played) a bench player with an empty stats object did not come on. An empty data array means the fixture exists but has no lineup data (not announced yet, or not covered for the league) — or, when player_ids is set, that none of the requested players are in the lineups.",
     inputSchema: {
       type: "object",
       properties: {
@@ -3827,7 +4077,7 @@ const tools: ToolDefinition[] = [
   {
     name: "get_transfers",
     description:
-      "Gets football transfers: latest market activity, transfers for a team or player, or transfers within a date range. type='confirmed' (default) or type='rumour' (rumours need a subscription add-on). Provide id with entity_type to scope to a team/player (always the latest feed — a date range cannot be combined with an id). For an unscoped query you must set timeframe explicitly: timeframe='latest' for recent market activity, or timeframe='date_range' with start_date and end_date (window must not exceed 31 days — the Sportmonks limit). Results are capped at 25; fee is null for undisclosed deals.",
+      "Gets football transfers: latest market activity, transfers for a team or player, or transfers within a date range. type='confirmed' (default) or type='rumour' (rumours need a subscription add-on). Provide id with entity_type to scope to a team/player (always the latest feed — a date range cannot be combined with an id). For an unscoped query you must set timeframe explicitly: timeframe='latest' for recent market activity (unscoped confirmed queries serve transfers dated within the last two weeks plus already-announced moves dated up to a week ahead; scoped queries have no date window), or timeframe='date_range' with start_date and end_date (window must not exceed 31 days — the Sportmonks limit; confirmed only — the rumour feed cannot be date-filtered). Results are sorted newest-dated first and capped at 25; fee is null for undisclosed deals.",
     inputSchema: {
       type: "object",
       properties: {
@@ -3908,6 +4158,20 @@ const tools: ToolDefinition[] = [
         );
       }
 
+      // The rumour between endpoint matches records by UPDATE time, not the
+      // rumour's date field (verified live: a single-day window returned rows
+      // spanning 11 distinct dates, and past windows return empty once
+      // updated_at moves on) — results would be wrong or empty, so refuse.
+      // Remove this guard if Sportmonks fixes the endpoint to filter on date
+      // like the confirmed /transfers/between twin does.
+      if (type === "rumour" && timeframe === "date_range") {
+        throw new SportmonksToolError(
+          "validation_error",
+          "A date range cannot be combined with type='rumour' — the Sportmonks rumour between endpoint matches records by update time, not rumour date, so results would be wrong or empty.",
+          "Use type='rumour' with timeframe='latest', or type='confirmed' with the date range.",
+        );
+      }
+
       let startDate: string | undefined;
       let endDate: string | undefined;
       if (timeframe === "date_range") {
@@ -3972,7 +4236,7 @@ const tools: ToolDefinition[] = [
   {
     name: "get_match_facts",
     description:
-      "Gets pre-calculated Match Facts (structured match insights) for a fixture. basis is required: 'h2h' (the head-to-head matchup between the two teams) or 'team' (each team's recent form) — request them separately, not together. Optionally filter by category (one or more of statistics, streaks, players, coaches, statistic_comparisons). The raw dataset is 400-800 facts; this tool always returns only league_matches-scoped facts with a non-null natural_language sentence, and each fact includes both that sentence and its raw data object. Capped at 100. Note: 'statistic_comparisons' exists only for basis='team'. Requires the Match Facts add-on; availability varies by league.",
+      "Gets pre-calculated Match Facts (structured match insights) for a fixture. basis is required: 'h2h' (the head-to-head matchup between the two teams) or 'team' (each team's recent form) — request them separately, not together. Optionally filter by category (one or more of statistics, streaks, players, coaches, statistic_comparisons). The raw dataset is 400-800 facts; this tool returns facts with a non-null natural_language sentence, league_matches-scoped when the fixture has any league-scoped sentenced facts for the basis, otherwise falling back to all_matches (typically cup/international fixtures, e.g. the World Cup) — meta.scope reports which was served (all_matches sentences aggregate across competitions). Each fact includes both the sentence and its raw data object. Capped at 100. Note: 'statistic_comparisons' exists only for basis='team'. Requires the Match Facts add-on; availability varies by league.",
     inputSchema: {
       type: "object",
       properties: {
@@ -4028,7 +4292,7 @@ const tools: ToolDefinition[] = [
   {
     name: "get_totw",
     description:
-      "Gets the latest Team of the Week for a league — the 11 highest-rated players of the most recently completed round, by Sportmonks' player-rating model (best per positional role, max 3 per team, in the formation with the highest combined rating). Players are sorted by formation_position (goalkeeper first); each has player_name, team_name, team_short_code, a readable position, and rating. The formation and the round summary are surfaced once at the top level. Returns { league_id, round, formation, players, meta } with meta = { returned, scope, league_id, round_id }. Requires the Team of the Week add-on; coverage is round-based competitions only (no knockouts), so a league with no TOTW returns an empty players list (returned 0), not an error.",
+      "Gets the latest Team of the Week for a league — the 11 highest-rated players of the most recently completed round, by Sportmonks' player-rating model (best per positional role, max 3 per team, in the formation with the highest combined rating). Players are sorted by formation_position (goalkeeper first); each has player_name, team_name, team_short_code, a readable position, and rating. The formation and the round summary are surfaced once at the top level. Returns { league_id, round, formation, players, meta } with meta = { returned, scope, league_id, round_id }. Requires the Team of the Week add-on; coverage is round-based competitions only (no knockouts), so a real league with no TOTW returns an empty players list (returned 0), not an error; an unknown league id returns not_found.",
     inputSchema: {
       type: "object",
       properties: {

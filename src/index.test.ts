@@ -786,11 +786,25 @@ describe("Tool Handlers", () => {
     expect(calledUrl.searchParams.get("include")).toBe("rival");
   });
 
-  it("get_rivals returns an empty list (not an error) when a team has no rival data", async () => {
-    globalThis.fetch = mockFetchJson({ data: [] });
+  it("get_rivals returns an empty list (not an error) when a real team has no rival data", async () => {
+    // First call: rivals empty. Second call: the team existence probe confirms
+    // the team is real, so empty (not not_found) is returned.
+    const fetchMock = mockFetchJson({ data: [] }, { data: { id: 100000, name: "Some FC" } });
+    globalThis.fetch = fetchMock;
     const parsed = parseToolJson(await toolMap.get("get_rivals")!.handler({ team_id: 100000 }));
     expect(parsed.data).toEqual([]);
     expect(parsed.meta).toEqual({ team_id: 100000, returned: 0 });
+    expect(fetchMock.mock.calls).toHaveLength(2);
+    expect(new URL(fetchMock.mock.calls[1][0]).pathname).toBe("/v3/football/teams/100000");
+  });
+
+  it("get_rivals reports not_found when the team itself is unknown", async () => {
+    // The rivals endpoint returns 200 + [] for unknown teams; the existence
+    // probe (id-less placeholder) is what surfaces not_found.
+    globalThis.fetch = mockFetchJson({ data: [] }, { data: { id: null } });
+    await expect(toolMap.get("get_rivals")!.handler({ team_id: 999999999 })).rejects.toMatchObject({
+      kind: "not_found",
+    });
   });
 
   it("get_rivals falls back to the flat rival_id when the rival include is absent", async () => {
@@ -990,8 +1004,11 @@ describe("Tool Handlers", () => {
     expect(url.searchParams.get("include")).toBe("player;team;round");
   });
 
-  it("get_totw returns a clear empty result (not an error) for a league with no TOTW", async () => {
-    globalThis.fetch = mockFetchJson({ data: [] });
+  it("get_totw returns a clear empty result (not an error) for a real league with no TOTW", async () => {
+    // First call: TOTW empty. Second call: the league existence probe confirms
+    // the league is real, so empty (not not_found) is returned.
+    const fetchMock = mockFetchJson({ data: [] }, { data: { id: 1659, name: "Superliga Play-offs" } });
+    globalThis.fetch = fetchMock;
     const parsed = parseToolJson(await toolMap.get("get_totw")!.handler({ league_id: 1659 }));
     expect(parsed).toEqual({
       league_id: 1659,
@@ -999,6 +1016,17 @@ describe("Tool Handlers", () => {
       formation: null,
       players: [],
       meta: { returned: 0, scope: "latest", league_id: 1659, round_id: null },
+    });
+    expect(fetchMock.mock.calls).toHaveLength(2);
+    expect(new URL(fetchMock.mock.calls[1][0]).pathname).toBe("/v3/football/leagues/1659");
+  });
+
+  it("get_totw reports not_found when the league itself is unknown", async () => {
+    // The TOTW endpoint returns 200 + [] for unknown leagues; the existence
+    // probe (id-less placeholder) is what surfaces not_found.
+    globalThis.fetch = mockFetchJson({ data: [] }, { data: { id: null } });
+    await expect(toolMap.get("get_totw")!.handler({ league_id: 999999999 })).rejects.toMatchObject({
+      kind: "not_found",
     });
   });
 
@@ -1686,12 +1714,12 @@ describe("Tool Handlers", () => {
     expect(parsed.data).toEqual([
       {
         bookmaker_id: 2, bookmaker_name: "bet365", market_id: 1, market_name: "Fulltime Result",
-        label: "Home", value: "1.14", total: null, handicap: null, stopped: false,
+        label: "Home", name: null, value: "1.14", total: null, handicap: null, stopped: false,
         last_updated: "2026-06-10 15:50:15",
       },
       {
         bookmaker_id: 16, bookmaker_name: "Marathonbet", market_id: 7, market_name: "Goal Line",
-        label: "Over", value: "2.03", total: "2.5", handicap: null, stopped: true,
+        label: "Over", name: null, value: "2.03", total: "2.5", handicap: null, stopped: true,
         last_updated: "2026-06-02 09:59:37",
       },
     ]);
@@ -1742,15 +1770,117 @@ describe("Tool Handlers", () => {
   });
 
   it("get_odds returns an empty envelope for a fixture with no odds and not_found for an unknown fixture", async () => {
-    globalThis.fetch = mockFetchJson({ data: [] }, { data: { id: 19714716 } });
+    const fetchMock = mockFetchJson({ data: [] }, { data: { id: 19714716, has_odds: false, has_premium_odds: false } });
+    globalThis.fetch = fetchMock;
     let parsed = parseToolJson(await toolMap.get("get_odds")!.handler({ fixture_id: 19714716 }));
     expect(parsed.data).toEqual([]);
-    expect(parsed.meta).toMatchObject({ returned: 0, possibly_more: false });
+    expect(parsed.meta).toMatchObject({ returned: 0, possibly_more: false, empty_reason: "fixture_has_no_odds" });
+    // The probe stays lean via select.
+    expect(new URL(fetchMock.mock.calls[1][0]).searchParams.get("select")).toBe("id,has_odds,has_premium_odds");
 
     globalThis.fetch = mockFetchJson({ data: [] }, { data: [] });
     await expect(
       toolMap.get("get_odds")!.handler({ fixture_id: 999999999 }),
     ).rejects.toMatchObject({ kind: "not_found", message: expect.stringContaining("Fixture 999999999") });
+  });
+
+  it("get_odds disambiguates the empty result via meta.empty_reason", async () => {
+    // Filters matched nothing on a fixture that does have odds.
+    globalThis.fetch = mockFetchJson({ data: [] }, { data: { id: 19701679, has_odds: true, has_premium_odds: true } });
+    let parsed = parseToolJson(await toolMap.get("get_odds")!.handler({ fixture_id: 19701679, market_id: 999999 }));
+    expect(parsed.meta.empty_reason).toBe("filters_matched_no_odds");
+
+    // Premium feed empty although the fixture is flagged as premium-covered
+    // (short retention or missing add-on).
+    globalThis.fetch = mockFetchJson({ data: [] }, { data: { id: 19701679, has_odds: true, has_premium_odds: true } });
+    parsed = parseToolJson(await toolMap.get("get_odds")!.handler({ fixture_id: 19701679, type: "premium" }));
+    expect(parsed.meta.empty_reason).toBe("premium_odds_not_available");
+
+    // Premium requested for a fixture that never had premium odds.
+    globalThis.fetch = mockFetchJson({ data: [] }, { data: { id: 19714716, has_odds: true, has_premium_odds: false } });
+    parsed = parseToolJson(await toolMap.get("get_odds")!.handler({ fixture_id: 19714716, type: "premium" }));
+    expect(parsed.meta.empty_reason).toBe("fixture_has_no_premium_odds");
+  });
+
+  it("get_odds surfaces the outcome name for multi-outcome markets (correct score, player props)", async () => {
+    globalThis.fetch = mockFetchJson({
+      data: [
+        { id: 1, market_id: 57, bookmaker_id: 2, label: "1", name: "7-0", value: "401.00", latest_bookmaker_update: "x", market: { id: 57, name: "Correct Score" }, bookmaker: { id: 2, name: "bet365" } },
+        { id: 2, market_id: 90, bookmaker_id: 2, label: "First", name: "Alan Mozo", value: "9.50", latest_bookmaker_update: "x", market: { id: 90, name: "Goalscorers" }, bookmaker: { id: 2, name: "bet365" } },
+      ],
+    });
+    const parsed = parseToolJson(await toolMap.get("get_odds")!.handler({ fixture_id: 19701679 }));
+    expect(parsed.data.map((e: { label: string; name: string }) => [e.label, e.name])).toEqual([
+      ["1", "7-0"],
+      ["First", "Alan Mozo"],
+    ]);
+  });
+
+  it("get_odds caps at whole market+bookmaker blocks instead of slicing mid-block", async () => {
+    // Two blocks of 3 outcomes each; limit 4 must not split the second block.
+    const block = (marketId: number, bookmakerId: number) =>
+      ["Away", "Draw", "Home"].map((label, i) => ({
+        id: marketId * 10 + i, market_id: marketId, bookmaker_id: bookmakerId,
+        label, value: "2.0", latest_bookmaker_update: "x",
+      }));
+    globalThis.fetch = mockFetchJson({ data: [...block(1, 2), ...block(1, 16)] });
+    const parsed = parseToolJson(await toolMap.get("get_odds")!.handler({ fixture_id: 19701679, limit: 4 }));
+    expect(parsed.data).toHaveLength(3); // trimmed back to the end of block (1,2)
+    expect(parsed.data.every((e: { bookmaker_id: number }) => e.bookmaker_id === 2)).toBe(true);
+    expect(parsed.meta).toMatchObject({ returned: 3, cap: 4, possibly_more: true });
+
+    // A single block larger than the limit falls back to a plain slice.
+    globalThis.fetch = mockFetchJson({
+      data: Array.from({ length: 6 }, (_, i) => ({
+        id: i + 1, market_id: 57, bookmaker_id: 2, label: `${i}-0`, value: "9.0", latest_bookmaker_update: "x",
+      })),
+    });
+    const single = parseToolJson(await toolMap.get("get_odds")!.handler({ fixture_id: 19701679, limit: 4 }));
+    expect(single.data).toHaveLength(4);
+    expect(single.meta).toMatchObject({ returned: 4, possibly_more: true });
+  });
+
+  it("get_odds trims at a market boundary even when the bookmaker stays the same", async () => {
+    const block = (marketId: number) =>
+      ["Away", "Draw", "Home"].map((label, i) => ({
+        id: marketId * 10 + i, market_id: marketId, bookmaker_id: 2,
+        label, value: "2.0", latest_bookmaker_update: "x",
+      }));
+    globalThis.fetch = mockFetchJson({ data: [...block(1), ...block(2)] });
+    const parsed = parseToolJson(await toolMap.get("get_odds")!.handler({ fixture_id: 19701679, limit: 4 }));
+    expect(parsed.data).toHaveLength(3);
+    expect(parsed.data.every((e: { market_id: number }) => e.market_id === 1)).toBe(true);
+    expect(parsed.meta).toMatchObject({ returned: 3, cap: 4, possibly_more: true });
+  });
+
+  it("get_odds reports no_odds_returned / premium ambiguity / flagless probes correctly", async () => {
+    // Unfiltered prematch empty although the fixture is flagged has_odds.
+    globalThis.fetch = mockFetchJson({ data: [] }, { data: { id: 19701679, has_odds: true, has_premium_odds: true } });
+    let parsed = parseToolJson(await toolMap.get("get_odds")!.handler({ fixture_id: 19701679 }));
+    expect(parsed.meta.empty_reason).toBe("no_odds_returned");
+
+    // Premium + filters: premium ambiguity wins over blaming the filters
+    // (expired premium retention is the common cause).
+    globalThis.fetch = mockFetchJson({ data: [] }, { data: { id: 19701679, has_odds: true, has_premium_odds: true } });
+    parsed = parseToolJson(await toolMap.get("get_odds")!.handler({ fixture_id: 19701679, type: "premium", market_id: 1 }));
+    expect(parsed.meta.empty_reason).toBe("premium_odds_not_available");
+
+    // A probe row without the flag fields treats the feed as flagless-off.
+    globalThis.fetch = mockFetchJson({ data: [] }, { data: { id: 19714716 } });
+    parsed = parseToolJson(await toolMap.get("get_odds")!.handler({ fixture_id: 19714716 }));
+    expect(parsed.meta.empty_reason).toBe("fixture_has_no_odds");
+  });
+
+  it("get_odds propagates non-not_found probe failures instead of masking them", async () => {
+    globalThis.fetch = mockFetchJson({ data: [] }, { status: 429, data: { message: "rate limited" } });
+    await expect(
+      toolMap.get("get_odds")!.handler({ fixture_id: 19701679 }),
+    ).rejects.toMatchObject({ kind: "rate_limit_error" });
+
+    globalThis.fetch = mockFetchJson({ data: [] }, { status: 404, data: { message: "nope" } });
+    await expect(
+      toolMap.get("get_odds")!.handler({ fixture_id: 999999999 }),
+    ).rejects.toMatchObject({ kind: "not_found", message: expect.stringContaining("999999999") });
   });
 
   it("get_odds surfaces a subscription error for premium when not covered", async () => {
@@ -1785,11 +1915,13 @@ describe("Tool Handlers", () => {
     });
 
     const parsed = parseToolJson(await toolMap.get("get_fixture_details")!.handler({ fixture_id: 19712000, includes: ["predictions"] }));
+    // Only the is_value:true row survives; the model's non-value "best
+    // candidate" (dafabet, is_value:false) is filtered out and the constant
+    // is_value flag is dropped from the shape.
     expect(parsed.predictions).toEqual({
       home_win: 25.49, draw: 24.52, away_win: 49.99, btts: 53.4, over_2_5: 53.43,
       value_bets: [
-        { bet: "2", bookmaker: "dafabet", fair_odd: 1.46, odd: 1.49, stake: 1.35, is_value: false },
-        { bet: "X", bookmaker: "1xbet", fair_odd: 3.4, odd: 3.65, stake: 0.8, is_value: true },
+        { bet: "X", bookmaker: "1xbet", fair_odd: 3.4, odd: 3.65, stake: 0.8 },
       ],
     });
     const url = new URL((globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]);
@@ -1886,10 +2018,11 @@ describe("Tool Handlers", () => {
     expect(url.searchParams.get("include")).toBe("participants;scores;league;state;referees.referee");
   });
 
-  it("get_fixture_details dedupes tv_stations across regions and curates to { name, url } sorted by name", async () => {
+  it("get_fixture_details groups tv_stations by country with urls folded into names", async () => {
     // Real shape: tvStations comes back as pivot rows (one per station PER
-    // broadcast country), so a station repeats across country_ids. We dedupe by
-    // station id, drop the logo image_path, and sort by name. url may be null.
+    // broadcast country) with nested tvstation + country. Grouping by country
+    // answers "where can I watch in X" directly and is measured smaller than
+    // the flat deduped list; stations with a url keep it in parentheses.
     globalThis.fetch = mockFetchJson({
       data: {
         id: 18841626, state_id: 5,
@@ -1898,26 +2031,26 @@ describe("Tool Handlers", () => {
           { id: 11, name: "Everton", meta: { location: "away" } },
         ],
         tvstations: [
-          { id: 1, fixture_id: 18841626, tvstation_id: 33, country_id: 5, tvstation: { id: 33, name: "Star+", url: "https://www.starplus.com/", image_path: "https://cdn/33.png", type: "tv" } },
-          { id: 2, fixture_id: 18841626, tvstation_id: 33, country_id: 44, tvstation: { id: 33, name: "Star+", url: "https://www.starplus.com/", image_path: "https://cdn/33.png", type: "tv" } },
-          { id: 3, fixture_id: 18841626, tvstation_id: 41, country_id: 9, tvstation: { id: 41, name: "DAZN", url: "https://www.dazn.com", image_path: "https://cdn/41.png", type: "tv" } },
-          { id: 4, fixture_id: 18841626, tvstation_id: 70, country_id: 5, tvstation: { id: 70, name: "Local TV", image_path: "https://cdn/70.png", type: "tv" } },
+          { id: 1, tvstation_id: 33, country_id: 5, tvstation: { id: 33, name: "Star+", url: "https://www.starplus.com/", image_path: "x", type: "tv" }, country: { id: 5, name: "Brazil" } },
+          { id: 2, tvstation_id: 33, country_id: 44, tvstation: { id: 33, name: "Star+", url: "https://www.starplus.com/", image_path: "x", type: "tv" }, country: { id: 44, name: "Argentina" } },
+          { id: 3, tvstation_id: 41, country_id: 462, tvstation: { id: 41, name: "DAZN", url: "https://www.dazn.com", image_path: "x", type: "tv" }, country: { id: 462, name: "England" } },
+          { id: 4, tvstation_id: 70, country_id: 5, tvstation: { id: 70, name: "Local TV", image_path: "x", type: "tv" }, country: { id: 5, name: "Brazil" } },
         ],
       },
     });
 
     const parsed = parseToolJson(await toolMap.get("get_fixture_details")!.handler({ fixture_id: 18841626, includes: ["tv_stations"] }));
-    expect(parsed.tv_stations).toEqual([
-      { name: "DAZN", url: "https://www.dazn.com" },
-      { name: "Local TV", url: null },
-      { name: "Star+", url: "https://www.starplus.com/" },
-    ]);
+    expect(parsed.tv_stations).toEqual({
+      Argentina: ["Star+ (https://www.starplus.com/)"],
+      Brazil: ["Local TV", "Star+ (https://www.starplus.com/)"],
+      England: ["DAZN (https://www.dazn.com)"],
+    });
 
     const url = new URL((globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]);
-    expect(url.searchParams.get("include")).toBe("participants;scores;league;state;tvStations.tvStation");
+    expect(url.searchParams.get("include")).toBe("participants;scores;league;state;tvStations.tvStation;tvStations.country");
   });
 
-  it("get_fixture_details returns an empty tv_stations array when no broadcasters are listed", async () => {
+  it("get_fixture_details returns an empty tv_stations object when no broadcasters are listed", async () => {
     globalThis.fetch = mockFetchJson({
       data: {
         id: 18841626, state_id: 5,
@@ -1929,7 +2062,7 @@ describe("Tool Handlers", () => {
       },
     });
     const parsed = parseToolJson(await toolMap.get("get_fixture_details")!.handler({ fixture_id: 18841626, includes: ["tv_stations"] }));
-    expect(parsed.tv_stations).toEqual([]);
+    expect(parsed.tv_stations).toEqual({});
   });
 
   it("get_fixture_details omits tv_stations entirely when the include is not requested", async () => {
@@ -1941,7 +2074,7 @@ describe("Tool Handlers", () => {
           { id: 11, name: "Everton", meta: { location: "away" } },
         ],
         tvstations: [
-          { id: 1, tvstation_id: 33, country_id: 5, tvstation: { id: 33, name: "Star+", url: "https://www.starplus.com/" } },
+          { id: 1, tvstation_id: 33, country_id: 5, tvstation: { id: 33, name: "Star+", url: "https://www.starplus.com/" }, country: { id: 5, name: "Brazil" } },
         ],
       },
     });
@@ -1952,47 +2085,58 @@ describe("Tool Handlers", () => {
     expect(url.searchParams.get("include")).not.toContain("tvStations");
   });
 
-  it("get_fixture_details dedupes tv_stations by tvstation_id even when the nested station is absent", async () => {
-    // Defensive: if the nested tvStation fails to expand, dedupe on the pivot's
-    // tvstation_id so duplicate-country rows still collapse to one entry.
+  it("get_fixture_details collapses duplicate station names within a country, preferring the url variant", async () => {
+    // Upstream carries duplicate records for the same channel (one 'tv', one
+    // 'channel', different ids); within a country bucket they must collapse
+    // to one entry, keeping the variant that has a url.
     globalThis.fetch = mockFetchJson({
       data: {
-        id: 18841626, state_id: 5,
+        id: 19606973, state_id: 5,
         participants: [
-          { id: 8, name: "Aston Villa", meta: { location: "home" } },
-          { id: 11, name: "Everton", meta: { location: "away" } },
+          { id: 100, name: "England", meta: { location: "home" } },
+          { id: 101, name: "Argentina", meta: { location: "away" } },
         ],
         tvstations: [
-          { id: 1, tvstation_id: 33, country_id: 5 },
-          { id: 2, tvstation_id: 33, country_id: 44 },
+          { id: 1, tvstation_id: 105, country_id: 20, tvstation: { id: 105, name: "beIN Sports 1", url: null, type: "channel" }, country: { id: 20, name: "Qatar" } },
+          { id: 2, tvstation_id: 36, country_id: 20, tvstation: { id: 36, name: "beIN Sports 1", url: "http://www.beinsports.com", type: "tv" }, country: { id: 20, name: "Qatar" } },
+          { id: 3, tvstation_id: 140, country_id: 17, tvstation: { id: 140, name: "Sporza", url: null, type: "channel" }, country: { id: 17, name: "Belgium" } },
+          { id: 4, tvstation_id: 790, country_id: 17, tvstation: { id: 790, name: "sporza", url: null, type: "tv" }, country: { id: 17, name: "Belgium" } },
         ],
       },
     });
-    const parsed = parseToolJson(await toolMap.get("get_fixture_details")!.handler({ fixture_id: 18841626, includes: ["tv_stations"] }));
-    expect(parsed.tv_stations).toEqual([{ name: null, url: null }]);
+    const parsed = parseToolJson(await toolMap.get("get_fixture_details")!.handler({ fixture_id: 19606973, includes: ["tv_stations"] }));
+    expect(parsed.tv_stations).toEqual({
+      Belgium: ["Sporza"],
+      Qatar: ["beIN Sports 1 (http://www.beinsports.com)"],
+    });
   });
 
-  it("get_fixture_details upgrades a nameless tv_stations placeholder when a later row resolves the station", async () => {
-    // Pivot rows for one station can arrive with the nested station unexpanded
-    // first; a named row for the same station must win regardless of order.
+  it("get_fixture_details keeps the url variant regardless of duplicate order, including paren-containing names", async () => {
     globalThis.fetch = mockFetchJson({
       data: {
-        id: 18841626, state_id: 5,
+        id: 19606973, state_id: 5,
         participants: [
-          { id: 8, name: "Aston Villa", meta: { location: "home" } },
-          { id: 11, name: "Everton", meta: { location: "away" } },
+          { id: 100, name: "England", meta: { location: "home" } },
+          { id: 101, name: "Argentina", meta: { location: "away" } },
         ],
         tvstations: [
-          { id: 1, tvstation_id: 33, country_id: 5 },
-          { id: 2, tvstation_id: 33, country_id: 44, tvstation: { id: 33, name: "Star+", url: "https://www.starplus.com/" } },
+          // url variant FIRST, null duplicate second — url must survive.
+          { id: 1, tvstation_id: 36, country_id: 20, tvstation: { id: 36, name: "beIN Sports 1", url: "http://www.beinsports.com" }, country: { id: 20, name: "Qatar" } },
+          { id: 2, tvstation_id: 105, country_id: 20, tvstation: { id: 105, name: "beIN Sports 1", url: null }, country: { id: 20, name: "Qatar" } },
+          // a name that itself contains " (" must still upgrade to its url variant.
+          { id: 3, tvstation_id: 500, country_id: 99, tvstation: { id: 500, name: "Sky Sport (NZ)", url: null }, country: { id: 99, name: "New Zealand" } },
+          { id: 4, tvstation_id: 501, country_id: 99, tvstation: { id: 501, name: "Sky Sport (NZ)", url: "https://www.skysport.co.nz" }, country: { id: 99, name: "New Zealand" } },
         ],
       },
     });
-    const parsed = parseToolJson(await toolMap.get("get_fixture_details")!.handler({ fixture_id: 18841626, includes: ["tv_stations"] }));
-    expect(parsed.tv_stations).toEqual([{ name: "Star+", url: "https://www.starplus.com/" }]);
+    const parsed = parseToolJson(await toolMap.get("get_fixture_details")!.handler({ fixture_id: 19606973, includes: ["tv_stations"] }));
+    expect(parsed.tv_stations).toEqual({
+      "New Zealand": ["Sky Sport (NZ) (https://www.skysport.co.nz)"],
+      Qatar: ["beIN Sports 1 (http://www.beinsports.com)"],
+    });
   });
 
-  it("get_fixture_details sorts a nameless tv_station ahead of named ones without throwing", async () => {
+  it("get_fixture_details buckets tv_stations with no country under Unknown and skips nameless rows", async () => {
     globalThis.fetch = mockFetchJson({
       data: {
         id: 18841626, state_id: 5,
@@ -2001,36 +2145,13 @@ describe("Tool Handlers", () => {
           { id: 11, name: "Everton", meta: { location: "away" } },
         ],
         tvstations: [
-          { id: 1, tvstation_id: 41, country_id: 9, tvstation: { id: 41, name: "Sky Sports", url: null } },
-          { id: 2, tvstation_id: 70, country_id: 5 },
-          { id: 3, tvstation_id: 33, country_id: 5, tvstation: { id: 33, name: "DAZN", url: "https://www.dazn.com" } },
+          { id: 1, tvstation_id: 41, tvstation: { id: 41, name: "Sky Sports", url: null } }, // no country include
+          { id: 2, tvstation_id: 70, country_id: 5, country: { id: 5, name: "Brazil" } }, // no nested station -> no name -> skipped
         ],
       },
     });
     const parsed = parseToolJson(await toolMap.get("get_fixture_details")!.handler({ fixture_id: 18841626, includes: ["tv_stations"] }));
-    expect(parsed.tv_stations).toEqual([
-      { name: null, url: null },
-      { name: "DAZN", url: "https://www.dazn.com" },
-      { name: "Sky Sports", url: null },
-    ]);
-  });
-
-  it("get_fixture_details drops a tv_stations row with no station id and keeps a station with id 0", async () => {
-    globalThis.fetch = mockFetchJson({
-      data: {
-        id: 18841626, state_id: 5,
-        participants: [
-          { id: 8, name: "Aston Villa", meta: { location: "home" } },
-          { id: 11, name: "Everton", meta: { location: "away" } },
-        ],
-        tvstations: [
-          { id: 1, country_id: 5 }, // no tvstation_id and no nested station -> dropped
-          { id: 2, tvstation_id: 0, country_id: 5, tvstation: { id: 0, name: "Zero TV", url: null } }, // id 0 is valid
-        ],
-      },
-    });
-    const parsed = parseToolJson(await toolMap.get("get_fixture_details")!.handler({ fixture_id: 18841626, includes: ["tv_stations"] }));
-    expect(parsed.tv_stations).toEqual([{ name: "Zero TV", url: null }]);
+    expect(parsed.tv_stations).toEqual({ Unknown: ["Sky Sports"] });
   });
 
   // ── get_season_stats ───────────────────────────────────────────────────────
@@ -2109,6 +2230,120 @@ describe("Tool Handlers", () => {
     ).rejects.toMatchObject({ kind: "not_found" });
   });
 
+  it("get_season_stats rejects unknown stat_types names instead of silently dropping them", async () => {
+    // A typo'd stat previously vanished from the request but was still echoed
+    // in meta.stat_types, so its absence read as "zero". Fail fast instead.
+    await expect(
+      toolMap.get("get_season_stats")!.handler({ entity_id: 8, entity_type: "team", season_id: 25583, stat_types: ["goals", "banana_nonsense"] }),
+    ).rejects.toMatchObject({
+      kind: "validation_error",
+      message: expect.stringContaining("banana_nonsense"),
+      howToFix: expect.stringContaining("goals"),
+    });
+  });
+
+  it("get_season_stats drops rows whose stats resolve empty (e.g. unstarted seasons)", async () => {
+    // Upstream pre-creates statistic rows for unstarted seasons; after the
+    // stat filter they map to stats:{} and must not survive as a misleading
+    // populated row — "no stats" is always data: [].
+    globalThis.fetch = mockFetchJson({
+      data: [{
+        id: 1, team_id: 8, season_id: 28083, has_values: true,
+        team: { id: 8, name: "Liverpool" }, season: { id: 28083, name: "2026/2027" },
+        details: [{ type_id: 27258, value: { total: 24 } }], // National Team Players — not in the default team filter
+      }],
+      pagination: { has_more: false },
+    });
+    const parsed = parseToolJson(await toolMap.get("get_season_stats")!.handler({ entity_id: 8, entity_type: "team", season_id: 28083 }));
+    expect(parsed.data).toEqual([]);
+    expect(parsed.meta).toMatchObject({ returned: 0 });
+  });
+
+  it("get_season_stats unwraps a value left with one subfield after the null-strip", async () => {
+    globalThis.fetch = mockFetchJson({
+      data: [{
+        id: 1, team_id: 8, season_id: 25583,
+        team: { id: 8, name: "Liverpool" }, season: { id: 25583, name: "2025/2026" },
+        details: [{ type_id: 52, value: { total: 5, percentage: null } }],
+      }],
+      pagination: { has_more: false },
+    });
+    const parsed = parseToolJson(await toolMap.get("get_season_stats")!.handler({ entity_id: 8, entity_type: "team", season_id: 25583, stat_types: ["goals"] }));
+    expect(parsed.data[0].stats.goals).toBe(5);
+  });
+
+  it("get_season_stats skips all-null stat values so the row still counts as empty", async () => {
+    globalThis.fetch = mockFetchJson({
+      data: [{
+        id: 1, team_id: 8, season_id: 25583,
+        team: { id: 8, name: "Liverpool" }, season: { id: 25583, name: "2025/2026" },
+        details: [{ type_id: 1677, value: { on_target_pct: null, shot_frequency: null } }],
+      }],
+      pagination: { has_more: false },
+    });
+    const parsed = parseToolJson(await toolMap.get("get_season_stats")!.handler({ entity_id: 8, entity_type: "team", season_id: 25583, stat_types: ["shots"] }));
+    expect(parsed.data).toEqual([]);
+  });
+
+  it("get_season_stats does not validate the default stat filter against the cache", async () => {
+    // Defaults are known-good names; a cache missing one of them (plan/tier
+    // variance) must not turn the default call into a validation error.
+    primeReferenceData(
+      [{ id: 52, code: "goals", developer_name: "GOALS", name: "Goals" }],
+      [{ id: 1, state: "NS", short_name: "NS", developer_name: "NOT_STARTED", name: "Not Started" }],
+    );
+    globalThis.fetch = mockFetchJson({
+      data: [{
+        id: 1, team_id: 8, season_id: 25583,
+        team: { id: 8, name: "Liverpool" }, season: { id: 25583, name: "2025/2026" },
+        details: [{ type_id: 52, value: { total: 63 } }],
+      }],
+      pagination: { has_more: false },
+    });
+    const parsed = parseToolJson(await toolMap.get("get_season_stats")!.handler({ entity_id: 8, entity_type: "team", season_id: 25583 }));
+    expect(parsed.data[0].stats.goals).toBe(63);
+    expect(parsed.meta.stat_types).toEqual(DEFAULT_TEAM_STAT_TYPES);
+  });
+
+  it("stat_types validation follows reference-data reloads (memo invalidation)", async () => {
+    // Build the memo once (unknown name rejected)...
+    await expect(
+      toolMap.get("get_season_stats")!.handler({ entity_id: 8, entity_type: "team", season_id: 25583, stat_types: ["banana_stat"] }),
+    ).rejects.toMatchObject({ kind: "validation_error" });
+
+    // ...then reload the cache with the new type and the same name must pass.
+    primeDefaultReferenceData();
+    primeReferenceData(
+      [{ id: 9999, code: "banana-stat", developer_name: "BANANA_STAT", name: "Banana Stat" }],
+      [{ id: 1, state: "NS", short_name: "NS", developer_name: "NOT_STARTED", name: "Not Started" }],
+    );
+    globalThis.fetch = mockFetchJson({
+      data: [{
+        id: 1, team_id: 8, season_id: 25583,
+        team: { id: 8, name: "Liverpool" }, season: { id: 25583, name: "2025/2026" },
+        details: [{ type_id: 9999, value: { total: 1 } }],
+      }],
+      pagination: { has_more: false },
+    });
+    const parsed = parseToolJson(await toolMap.get("get_season_stats")!.handler({ entity_id: 8, entity_type: "team", season_id: 25583, stat_types: ["banana_stat"] }));
+    expect(parsed.data[0].stats.banana_stat).toBe(1);
+  });
+
+  it("get_season_stats strips null subfields from multi-key stat values", async () => {
+    // Upstream declares derived keys its pipeline never computes (e.g.
+    // shots.on_target_pct, shot_frequency are always null) — drop them.
+    globalThis.fetch = mockFetchJson({
+      data: [{
+        id: 1, team_id: 8, season_id: 25583,
+        team: { id: 8, name: "Liverpool" }, season: { id: 25583, name: "2025/2026" },
+        details: [{ type_id: 1677, value: { total: 589, on_target: 175, on_target_pct: null, shot_frequency: null } }],
+      }],
+      pagination: { has_more: false },
+    });
+    const parsed = parseToolJson(await toolMap.get("get_season_stats")!.handler({ entity_id: 8, entity_type: "team", season_id: 25583, stat_types: ["shots"] }));
+    expect(parsed.data[0].stats.shots).toEqual({ total: 589, on_target: 175 });
+  });
+
   // ── get_fixture_lineup_stats ───────────────────────────────────────────────
   it("get_fixture_lineup_stats applies the default filter upstream and maps player rows", async () => {
     globalThis.fetch = mockFetchJson({
@@ -2150,6 +2385,16 @@ describe("Tool Handlers", () => {
     parsed = parseToolJson(await toolMap.get("get_fixture_lineup_stats")!.handler({ fixture_id: 19701372, player_ids: [100] }));
     expect(parsed.data).toHaveLength(1);
     expect(parsed.data[0].player_id).toBe(100);
+  });
+
+  it("get_fixture_lineup_stats rejects unknown stat_types names instead of silently dropping them", async () => {
+    await expect(
+      toolMap.get("get_fixture_lineup_stats")!.handler({ fixture_id: 18841626, stat_types: ["goals", "banana_nonsense"] }),
+    ).rejects.toMatchObject({
+      kind: "validation_error",
+      message: expect.stringContaining("banana_nonsense"),
+      howToFix: expect.stringContaining("minutes_played"),
+    });
   });
 
   it("get_fixture_lineup_stats handles empty lineups and unknown fixtures", async () => {
@@ -2265,18 +2510,94 @@ describe("Tool Handlers", () => {
     ...over,
   });
 
-  it("get_transfers returns latest confirmed transfers with a curated flat shape", async () => {
+  it("get_transfers returns latest confirmed transfers via a date window with a curated flat shape", async () => {
     globalThis.fetch = mockFetchJson({ data: [transferRow({ amount: null }), transferRow({ id: 479544, type_id: 9688, amount: 5000000 })] });
     const parsed = parseToolJson(await toolMap.get("get_transfers")!.handler({ timeframe: "latest" }));
-    expect(parsed.data[0]).toEqual({
+    // Same date on both rows -> id-desc tiebreak puts 479544 first.
+    expect(parsed.data[0]).toMatchObject({ id: 479544, transfer_kind: "End of loan", fee: 5000000 });
+    expect(parsed.data[1]).toEqual({
       id: 479543, player: { id: 14685113, name: "Marco Ballini" }, from_team: { id: 8295, name: "Singha Chiangrai United" }, to_team: { id: 13363, name: "BG Pathum United" },
       type: "confirmed", transfer_kind: "Transfer", fee: null, date: "2026-06-30",
     });
-    expect(parsed.data[1]).toMatchObject({ transfer_kind: "End of loan", fee: 5000000 });
     expect(parsed.meta).toMatchObject({ returned: 2, cap: MAX_TRANSFER_RESULTS, possibly_more: false });
+    // latest is served from the date-filtered between window (last 14 days +
+    // 7 ahead), NOT /transfers/latest whose updated_at ordering floods with
+    // backfills.
     const url = new URL((globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]);
-    expect(url.pathname).toBe("/v3/football/transfers/latest");
+    expect(url.pathname).toMatch(/^\/v3\/football\/transfers\/between\/\d{4}-\d{2}-\d{2}\/\d{4}-\d{2}-\d{2}$/);
+    const [, start, end] = url.pathname.match(/between\/(\d{4}-\d{2}-\d{2})\/(\d{4}-\d{2}-\d{2})$/)!;
+    const spanDays = (new Date(`${end}T00:00:00Z`).getTime() - new Date(`${start}T00:00:00Z`).getTime()) / 86400000;
+    expect(spanDays).toBe(21);
     expect(url.searchParams.get("include")).toBe("player;fromteam;toteam");
+  });
+
+  it("get_transfers anchors the latest window to today (-14/+7 days)", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-07-15T12:00:00"));
+      globalThis.fetch = mockFetchJson({ data: [transferRow()] });
+      await toolMap.get("get_transfers")!.handler({ timeframe: "latest" });
+      const url = new URL((globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]);
+      expect(url.pathname).toBe("/v3/football/transfers/between/2026-07-01/2026-07-22");
+      // Unscoped queries stay at the cap-size page and send no order param.
+      expect(url.searchParams.get("per_page")).toBe("25");
+      expect(url.searchParams.get("order")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("get_transfers sorts undated rows last, not first", async () => {
+    globalThis.fetch = mockFetchJson({
+      data: [
+        transferRow({ id: 2, date: null }),
+        transferRow({ id: 1, date: "2026-07-01" }),
+        transferRow({ id: 3, date: "2025-01-01" }),
+      ],
+    });
+    const parsed = parseToolJson(await toolMap.get("get_transfers")!.handler({ id: 8295, entity_type: "team" }));
+    expect(parsed.data.map((t: { id: number }) => t.id)).toEqual([1, 3, 2]);
+    // Scoped requests must not carry the rumour-only order param.
+    const url = new URL((globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]);
+    expect(url.searchParams.get("order")).toBeNull();
+  });
+
+  it("get_transfers sorts newest-dated first and dedupes repeated rows before capping", async () => {
+    // Scoped feeds are updated_at-ordered upstream and can repeat rows within
+    // a page; the tool must dedupe by id and re-sort by date desc.
+    globalThis.fetch = mockFetchJson({
+      data: [
+        transferRow({ id: 1, date: "2017-07-01" }),
+        transferRow({ id: 3, date: "2026-07-01" }),
+        transferRow({ id: 3, date: "2026-07-01" }), // duplicate row
+        transferRow({ id: 2, date: "2025-09-01" }),
+      ],
+    });
+    const parsed = parseToolJson(await toolMap.get("get_transfers")!.handler({ id: 8295, entity_type: "team" }));
+    expect(parsed.data.map((t: { id: number; date: string }) => [t.id, t.date])).toEqual([
+      [3, "2026-07-01"],
+      [2, "2025-09-01"],
+      [1, "2017-07-01"],
+    ]);
+    expect(parsed.meta).toMatchObject({ returned: 3 });
+    // Scoped queries pull a wide page so the newest-dated rows are on it.
+    const url = new URL((globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]);
+    expect(url.searchParams.get("per_page")).toBe("50");
+  });
+
+  it("get_transfers requests the rumour feed in descending order and rejects rumour date ranges", async () => {
+    // The bare rumour feed default-sorts by id ascending (oldest first).
+    globalThis.fetch = mockFetchJson({ data: [transferRow()] });
+    await toolMap.get("get_transfers")!.handler({ timeframe: "latest", type: "rumour" });
+    const url = new URL((globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]);
+    expect(url.pathname).toBe("/v3/football/transfer-rumours");
+    expect(url.searchParams.get("order")).toBe("desc");
+
+    // The rumour between endpoint matches on update time, not rumour date —
+    // refuse rather than return wrong/empty results.
+    await expect(
+      toolMap.get("get_transfers")!.handler({ timeframe: "date_range", type: "rumour", start_date: "2026-01-01", end_date: "2026-01-31" }),
+    ).rejects.toMatchObject({ kind: "validation_error", message: expect.stringContaining("rumour") });
   });
 
   it("get_transfers scopes to team/player and uses the rumour feed for rumours", async () => {
@@ -2451,10 +2772,25 @@ describe("Tool Handlers", () => {
     expect(parsed.data).toEqual([
       { type_id: 1, category: "statistics", participant: "away", natural_language: "PSG have 3 wins.", data: { all: { count: 3 } } },
     ]);
-    expect(parsed.meta).toEqual({ returned: 1, cap: 100, possibly_more: false, basis: "h2h", category: null });
+    expect(parsed.meta).toEqual({ returned: 1, cap: 100, possibly_more: false, basis: "h2h", category: null, scope: "league_matches" });
 
     const url = new URL((globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]);
     expect(url.pathname).toBe("/v3/football/match-facts/19683238");
+  });
+
+  it("get_match_facts falls back to all_matches scope when no league-scoped facts have sentences (cup/international)", async () => {
+    // World Cup pattern: h2h sentences exist only on all_matches-scoped facts;
+    // the league_matches set carries null natural_language throughout.
+    globalThis.fetch = mockFetchJson(
+      matchFactsPage([
+        fact({ type_id: 1, basis: "h2h", scope: "all_matches", natural_language: "France have 3 wins against Spain." }),
+        fact({ type_id: 2, basis: "h2h", scope: "league_matches", natural_language: null }),
+        fact({ type_id: 3, basis: "team", scope: "league_matches", natural_language: "Dropped: wrong basis." }),
+      ]),
+    );
+    const parsed = parseToolJson(await toolMap.get("get_match_facts")!.handler({ fixture_id: 19606974, basis: "h2h" }));
+    expect(parsed.data.map((f: { type_id: number }) => f.type_id)).toEqual([1]);
+    expect(parsed.meta).toMatchObject({ basis: "h2h", scope: "all_matches" });
   });
 
   it("get_match_facts (basis=team) scopes to team form and supports statistic_comparisons", async () => {
@@ -2559,13 +2895,46 @@ describe("Tool Handlers", () => {
     expect(second.searchParams.get("page")).toBeNull();
   });
 
-  it("get_match_facts returns an empty envelope when a real fixture has facts but none survive the filters", async () => {
+  it("get_match_facts keeps league scope when only the category filter empties the result", async () => {
+    // The fixture HAS league-scoped sentenced facts (in another category), so
+    // a category filter matching nothing must yield an empty league-scoped
+    // result — not silently substitute cross-competition facts.
     globalThis.fetch = mockFetchJson(
-      matchFactsPage([fact({ basis: "h2h", scope: "all_matches", natural_language: "all-scope only" })]),
+      matchFactsPage([
+        fact({ type_id: 1, basis: "team", scope: "league_matches", category: "statistics", natural_language: "League sentence." }),
+        fact({ type_id: 2, basis: "team", scope: "all_matches", category: "streaks", natural_language: "Cross-competition streak." }),
+      ]),
+    );
+    const parsed = parseToolJson(await toolMap.get("get_match_facts")!.handler({ fixture_id: 19701679, basis: "team", category: ["streaks"] }));
+    expect(parsed.data).toEqual([]);
+    expect(parsed.meta).toMatchObject({ returned: 0, scope: "league_matches", category: ["streaks"] });
+  });
+
+  it("get_match_facts falls back to all_matches for basis=team too", async () => {
+    globalThis.fetch = mockFetchJson(
+      matchFactsPage([
+        fact({ type_id: 1, basis: "team", scope: "all_matches", natural_language: "France won 17 of 19 World Cup matches." }),
+        fact({ type_id: 2, basis: "team", scope: "league_matches", natural_language: null }),
+      ]),
+    );
+    const parsed = parseToolJson(await toolMap.get("get_match_facts")!.handler({ fixture_id: 19606974, basis: "team" }));
+    expect(parsed.data.map((f: { type_id: number }) => f.type_id)).toEqual([1]);
+    expect(parsed.meta).toMatchObject({ scope: "all_matches" });
+  });
+
+  it("get_match_facts returns an empty envelope when a real fixture has facts but none survive the filters", async () => {
+    // Facts exist in both scopes but carry no sentences for the requested
+    // basis, so even the all_matches fallback yields nothing.
+    globalThis.fetch = mockFetchJson(
+      matchFactsPage([
+        fact({ basis: "h2h", scope: "league_matches", natural_language: null }),
+        fact({ basis: "h2h", scope: "all_matches", natural_language: null }),
+        fact({ basis: "team", scope: "league_matches", natural_language: "wrong basis" }),
+      ]),
     );
     const parsed = parseToolJson(await toolMap.get("get_match_facts")!.handler({ fixture_id: 19683238, basis: "h2h" }));
     expect(parsed.data).toEqual([]);
-    expect(parsed.meta).toMatchObject({ returned: 0, possibly_more: false, basis: "h2h" });
+    expect(parsed.meta).toMatchObject({ returned: 0, possibly_more: false, basis: "h2h", scope: "league_matches" });
     expect(globalThis.fetch).toHaveBeenCalledTimes(1); // raw non-empty → no existence check
   });
 
