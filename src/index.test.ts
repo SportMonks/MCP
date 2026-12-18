@@ -337,7 +337,7 @@ describe("Reference Data", () => {
     expect(globalThis.fetch).toHaveBeenCalledTimes(3);
   });
 
-  it("loads types from core and states from football on initialization", async () => {
+  it("shares the first reference load across callers and reuses the result", async () => {
     primeReferenceData([], []);
 
     const fetchMock = mockFetchJson(
@@ -352,6 +352,7 @@ describe("Reference Data", () => {
     );
     globalThis.fetch = fetchMock;
 
+    await Promise.all([initializeReferenceData(), initializeReferenceData()]);
     await initializeReferenceData();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -408,6 +409,17 @@ describe("apiRequest", () => {
     await expect(apiRequest("/teams/14")).rejects.toThrow("Sportmonks rejected the request");
   });
 
+  it("only exposes the API denial code on an explicit permission failure", async () => {
+    globalThis.fetch = mockFetchJson(
+      { status: 401, data: { code: 5007 } },
+      { status: 403, data: { code: 5007 } },
+    );
+    const invalid = await apiRequest("/fixtures").then(jsonResponse, errorResponse);
+    const denied = await apiRequest("/fixtures").then(jsonResponse, errorResponse);
+    expect(parseToolJson(invalid).error).not.toHaveProperty("code");
+    expect(parseToolJson(denied).error.code).toBe(5007);
+  });
+
   it.each([401, 403, 404, 422, 429, 503])("keeps raw HTTP %i errors out of tool output", async (status) => {
     globalThis.fetch = mockFetchJson({ status, data: { message: "private-message", link: "?api_token=test-api-token" } });
     const result = await apiRequest("/teams/14").catch(errorResponse);
@@ -445,6 +457,8 @@ describe("apiRequest", () => {
 
   it.each([
     ["0", "1800000000", { retry_after_seconds: 0, reset_at: 1800000000 }, "1800000000"],
+    ["0", "", { retry_after_seconds: 0 }, "Avoid repeated"],
+    ["60", "1800000060", { retry_after_seconds: 60, reset_at: 1800000060 }, "Wait 60 seconds"],
     ["42", "-12", { retry_after_seconds: 42 }, "Wait 42 seconds"],
     ["5s", "1800000001", { reset_at: 1800000001 }, "1800000001"],
     ["1.5", "99999999999999999999", {}, "Avoid repeated"],
@@ -1508,8 +1522,8 @@ describe("Tool Handlers", () => {
       .rejects.toMatchObject({ kind: "not_found" });
   });
 
-  it("get_historic_seasons preserves an empty history for a known league", async () => {
-    globalThis.fetch = mockFetchJson({ data: { data: { id: 501, seasons: [] } } });
+  it.each([{ seasons: [] }, { seasons: null }, {}])("preserves an empty history for a known league (%#)", async (fields) => {
+    globalThis.fetch = mockFetchJson({ data: { data: { id: 501, ...fields } } });
     const result = await toolMap.get("get_historic_seasons")!.handler({ league_id: 501 });
     expect(parseToolJson(result)).toEqual([]);
   });
@@ -2033,7 +2047,7 @@ describe("Tool Handlers", () => {
     ["get_fixture_details", { fixture_id: 1, includes: ["predictions"] }],
   ] as const)("%s does not attribute invalid credentials to an add-on", async (tool, args) => {
     for (const response of [
-      { status: 401, data: { code: 5007 } },
+      { status: 401, data: { code: tool === "get_fixture_details" ? 5002 : 5007 } },
       { status: 403, data: { message: "Forbidden" } },
       { status: 403, data: { code: 5009 } },
       { status: 403, data: { code: tool === "get_fixture_details" ? 5007 : 5002 } },
@@ -3276,18 +3290,31 @@ describe("Resources", () => {
   });
 
   it.each([
-    "<html>unavailable</html>",
+    JSON.stringify({ openapi: "2.0", paths: { "/football/fixtures": { get: {} } } }),
     JSON.stringify({ message: "Unavailable" }),
     JSON.stringify({ openapi: "3.1.1", paths: {} }),
     JSON.stringify({ openapi: "3.1.1", paths: { "/football/fixtures": {} } }),
     JSON.stringify({ openapi: "3.1.1", paths: { "/other": { get: {} } } }),
-  ])("rejects a successful response without the Football API spec", async (body) => {
+  ])("rejects an unrelated OpenAPI response (%#)", async (body) => {
     globalThis.fetch = vi.fn().mockResolvedValue(new Response(body));
 
     await expect(readResource("sportmonks://openapi")).rejects.toMatchObject({
       kind: "upstream_error",
-      message: expect.stringContaining("OpenAPI"),
+      message: "The OpenAPI document is missing the Football API contract.",
     });
+  });
+
+  it.each(["invalid JSON", "network failure"])("rejects %s without exposing host details", async (failure) => {
+    globalThis.fetch = failure === "invalid JSON"
+      ? vi.fn().mockResolvedValue(new Response("<html>private-message</html>"))
+      : vi.fn().mockRejectedValue(new Error("private-message"));
+
+    const pending = readResource("sportmonks://openapi");
+    await expect(pending).rejects.toMatchObject({
+      kind: "upstream_error",
+      message: "Could not read the OpenAPI document.",
+    });
+    expect(JSON.stringify(await pending.catch(errorResponse))).not.toContain("private-message");
   });
 
   it("wraps upstream failures as upstream_error", async () => {
