@@ -523,6 +523,8 @@ All tool errors are returned as JSON with this shape:
 
 The server never forwards raw upstream error bodies. An API error can also include a numeric `code`. A rejected token and denied access both use `authentication_error`. Only an explicit access denial produces guidance about a specific resource or include.
 
+For HTTP 429 the server returns `rate_limit_error`. When available, `retry_after_seconds` is the delay in seconds and `reset_at` is a Unix timestamp in seconds. A suspended buffer also returns `reason` set to `BUFFER_SUSPENDED`. The server does not retry automatically.
+
 ## Example Prompts
 
 You don't need to know any Sportmonks ids — the server will look them up. Try any of these:

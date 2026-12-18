@@ -331,12 +331,19 @@ interface StateLookup {
   name: string | null;
 }
 
+interface RateLimitInfo {
+  retry_after_seconds?: number;
+  reset_at?: number;
+  reason?: "BUFFER_SUSPENDED";
+}
+
 class SportmonksToolError extends Error {
   constructor(
     public kind: ToolErrorKind,
     message: string,
     public howToFix: string,
     public apiCode?: number,
+    public rateLimit?: RateLimitInfo,
   ) {
     super(message);
     this.name = "SportmonksToolError";
@@ -814,6 +821,13 @@ async function apiRequest(
   }
 }
 
+function secondsHeader(headers: Headers, name: string) {
+  const value = headers.get(name);
+  if (!value || !/^\d+$/.test(value)) return undefined;
+  const seconds = Number(value);
+  return Number.isSafeInteger(seconds) ? seconds : undefined;
+}
+
 async function apiError(response: Response) {
   // Error text and links can contain private account data. Only forward typed fields.
   const body: unknown = await response.json().catch(() => null);
@@ -848,11 +862,25 @@ async function apiError(response: Response) {
   }
 
   if (response.status === 429) {
+    const retry = secondsHeader(response.headers, "Retry-After");
+    const reset = secondsHeader(response.headers, "X-RateLimit-Reset");
+    const suspended = isRecord(body) && body.reason === "BUFFER_SUSPENDED";
+    let guidance = "Avoid repeated rapid calls.";
+    if (retry !== undefined && retry > 0) {
+      guidance = `Wait ${retry} seconds before retrying.`;
+    } else if (reset !== undefined) {
+      guidance = `The limit resets at Unix time ${reset} seconds. ${guidance}`;
+    }
     return new SportmonksToolError(
       "rate_limit_error",
-      "Sportmonks rate limited the request.",
-      "Wait a moment and retry with the same request. Avoid repeated rapid calls.",
+      suspended ? "Sportmonks suspended the request buffer." : "Sportmonks rate limited the request.",
+      guidance,
       code,
+      {
+        retry_after_seconds: retry,
+        reset_at: reset,
+        reason: suspended ? "BUFFER_SUSPENDED" : undefined,
+      },
     );
   }
 
@@ -1094,6 +1122,7 @@ function errorResponse(error: unknown): ToolResponse {
                 how_to_fix: error.howToFix,
                 details: null,
                 code: error.apiCode,
+                ...error.rateLimit,
               },
             },
             null,

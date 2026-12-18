@@ -69,6 +69,7 @@ function mockFetchJson(...responses: Array<{ data: unknown; status?: number; [ke
     return {
       ok: status >= 200 && status < 300,
       status,
+      headers: new Headers(),
       json: () => Promise.resolve(nextResponse.data),
       text: () => Promise.resolve(JSON.stringify(nextResponse.data)),
     };
@@ -422,6 +423,42 @@ describe("apiRequest", () => {
     await expect(pending).rejects.toThrow("did not respond within");
 
     vi.useRealTimers();
+  });
+
+  it.each([
+    ["0", "1800000000", { retry_after_seconds: 0, reset_at: 1800000000 }, "1800000000"],
+    ["42", "-12", { retry_after_seconds: 42 }, "Wait 42 seconds"],
+    ["5s", "1800000001", { reset_at: 1800000001 }, "1800000001"],
+    ["1.5", "99999999999999999999", {}, "Avoid repeated"],
+    ["", "", {}, "Avoid repeated"],
+  ] as const)("returns safe 429 timing for Retry-After=%s and reset=%s", async (retry, reset, expected, guidance) => {
+    const headers = new Headers();
+    if (retry) headers.set("Retry-After", retry);
+    if (reset) headers.set("X-RateLimit-Reset", reset);
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response("{}", { status: 429, headers }));
+
+    const result = await apiRequest("/fixtures").then(jsonResponse, errorResponse);
+    expect(result).toMatchObject({ isError: true });
+    expect(parseToolJson(result).error).toEqual({
+      type: "rate_limit_error",
+      message: expect.any(String),
+      how_to_fix: expect.stringContaining(guidance),
+      details: null,
+      ...expected,
+    });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a suspended buffer without exposing upstream text or reset codes", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json(
+      { reason: "BUFFER_SUSPENDED", message: "private-message", reset_code: "private-code" },
+      { status: 429, headers: { "Retry-After": "42" } },
+    ));
+    const result = await apiRequest("/fixtures").then(jsonResponse, errorResponse);
+    expect(parseToolJson(result).error).toMatchObject({
+      retry_after_seconds: 42, reason: "BUFFER_SUSPENDED",
+    });
+    expect(JSON.stringify(result)).not.toContain("private-");
   });
 });
 
