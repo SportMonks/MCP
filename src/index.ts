@@ -70,7 +70,7 @@ Behavior Notes
   without an envelope.
 - Validation errors explain what is wrong and how to fix the request.
 - Search returns at most 25 results; meta.possibly_more flags when more matched upstream.
-- All types and states are fetched on startup and used to build shared mappings.
+- The first tool or prompt request loads shared type and state mappings.
 - get_player uses the exact two-step player/team lookup flow to resolve the current team name.
 - search supports types player, team, league, coach, referee, venue, and all.
 - get_coach mirrors get_player: id, name, nationality, date_of_birth, current_team (the active appointment).
@@ -4789,7 +4789,6 @@ async function main() {
     process.exit(1);
   }
 
-  await initializeReferenceData();
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error("Sportmonks Football MCP Server running on stdio");
@@ -4823,6 +4822,7 @@ export {
   getPrompt,
   initializeReferenceData,
   jsonResponse,
+  main,
   primeReferenceData,
   promptMap,
   prompts,

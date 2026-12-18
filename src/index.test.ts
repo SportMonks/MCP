@@ -47,6 +47,7 @@ import {
   getPrompt,
   initializeReferenceData,
   jsonResponse,
+  main,
   primeReferenceData,
   promptMap,
   prompts,
@@ -317,6 +318,23 @@ describe("Reference Data", () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  it("starts without reaching the Football API and retries a failed first lookup", async () => {
+    primeReferenceData([], []);
+    globalThis.fetch = vi.fn().mockRejectedValue(new Error("offline"));
+    await main();
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+    await expect(toolMap.get("get_league")!.handler({ id: 501 })).rejects.toMatchObject({ kind: "upstream_error" });
+
+    globalThis.fetch = mockFetchJson(
+      { data: { data: [{ id: 1 }] } },
+      { data: { data: [{ id: 1 }] } },
+      { data: { data: { id: 501, name: "Premiership" } } },
+    );
+    const result = await toolMap.get("get_league")!.handler({ id: 501 });
+    expect(parseToolJson(result)).toMatchObject({ id: 501 });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(3);
   });
 
   it("loads types from core and states from football on initialization", async () => {

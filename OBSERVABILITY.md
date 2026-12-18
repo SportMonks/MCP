@@ -117,11 +117,9 @@ When `error_kind` is `upstream_error` or `not_found`, use this to know which Spo
 | `get_commentaries` | `/football/commentaries/fixtures/{fixture_id}` — all lines returned in one response (the endpoint ignores page/per_page), then filtered MCP-side to `is_important` (goals + cards) and sorted by `order`. On zero commentary, `/football/fixtures/{fixture_id}` distinguishes no-coverage (empty list) from an unknown fixture (`not_found`) — the commentary endpoint returns 200 + `data:[]` for unknown ids |
 | `get_totw` | `/football/team-of-the-week/leagues/{league_id}/latest?include=player;team;round` — 11 rows returned unordered, sorted MCP-side by `formation_position`; formation/round (repeated per row) lifted to the top level; `position` resolved from the player's `position_id` via the types cache (24 GK / 25 Def / 26 Mid / 27 Attacker). Requires the Team of the Week add-on; on empty, `/football/leagues/{league_id}` probes existence — a real uncovered/round-less league returns an empty result, an unknown league id returns `not_found` |
 
-Plus startup-only:
-- `/core/types` — fully walked once at startup for the shared type mapping
-- `/football/states` — fully walked once at startup for the shared state mapping
+The first tool or prompt request also loads `/core/types` and `/football/states` for the shared mappings. Concurrent calls share this work. If it fails, a later call can try again.
 
-Multi-page walks (`get_match_facts`, and the two startup fetches above) follow the API's **cursor** when the response provides a `next_cursor` (more stable under concurrent inserts, no COUNT overhead, flat deep-page cost), and fall back to offset paging (`page`/`per_page`) when it doesn't. In a debug URL trace this shows as a first request with `page=1&per_page=50` followed by `cursor=…`-only requests (the API rejects `per_page` alongside `cursor`).
+Multi-page walks for `get_match_facts` and the shared mappings use the API's **cursor** when the response provides a `next_cursor` and fall back to offset paging when it doesn't. The first request uses `page=1&per_page=50`. Later cursor requests omit `per_page` because the API rejects it alongside `cursor`.
 
 ## Reproducing a Tool Call Locally
 
