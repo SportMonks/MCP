@@ -51,7 +51,7 @@ This server exposes focused Sportmonks football tools, including:
 
 Authentication
 - Set SPORTMONKS_API_TOKEN before starting the server.
-- Requests use the official api_token query parameter.
+- Requests send the token in the Authorization header.
 
 Behavior Notes
 - All tool outputs are valid JSON.
@@ -336,7 +336,7 @@ class SportmonksToolError extends Error {
     public kind: ToolErrorKind,
     message: string,
     public howToFix: string,
-    public details?: string,
+    public apiCode?: number,
   ) {
     super(message);
     this.name = "SportmonksToolError";
@@ -772,7 +772,6 @@ async function apiRequest(
 
   const baseUrl = options.baseUrl ?? FOOTBALL_API_BASE_URL;
   const url = new URL(`${baseUrl}${endpoint}`);
-  url.searchParams.set("api_token", apiToken);
 
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined) {
@@ -785,60 +784,83 @@ async function apiRequest(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
 
-  let response: Response;
   try {
-    response = await fetch(url.toString(), { method: "GET", signal: controller.signal });
+    const response = await fetch(url.toString(), {
+      headers: { Authorization: apiToken },
+      signal: controller.signal,
+    });
+    if (response.ok) {
+      return await response.json();
+    }
+    throw await apiError(response);
   } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
+    if (error instanceof SportmonksToolError) {
+      throw error;
+    }
+    if (controller.signal.aborted) {
       throw new SportmonksToolError(
         "upstream_error",
         `Sportmonks did not respond within ${API_TIMEOUT_MS / 1000} seconds.`,
         "Retry the same request. If the timeout keeps happening, Sportmonks may be experiencing issues.",
       );
     }
-    throw error;
+    throw new SportmonksToolError(
+      "upstream_error",
+      "Could not read the Sportmonks response.",
+      "Retry later or check the Sportmonks service status.",
+    );
   } finally {
     clearTimeout(timeout);
   }
+}
 
-  if (response.ok) {
-    return response.json();
+async function apiError(response: Response) {
+  // Error text and links can contain private account data. Only forward typed fields.
+  const body: unknown = await response.json().catch(() => null);
+  const code = isRecord(body) && typeof body.code === "number" && Number.isSafeInteger(body.code)
+    ? body.code
+    : undefined;
+
+  if (response.status === 401) {
+    return new SportmonksToolError(
+      "authentication_error",
+      "Sportmonks rejected the API token.",
+      "Check SPORTMONKS_API_TOKEN and restart the MCP server with a valid token.",
+    );
   }
 
-  const responseBody = await response.text();
-
-  if (response.status === 401 || response.status === 403) {
-    throw new SportmonksToolError(
+  if (response.status === 403) {
+    return new SportmonksToolError(
       "authentication_error",
-      "Sportmonks rejected the request. The API token may be invalid or may not have access to this endpoint.",
-      "Verify SPORTMONKS_API_TOKEN and confirm the subscription includes the requested Football API data.",
-      responseBody,
+      "Sportmonks rejected the request.",
+      "Verify SPORTMONKS_API_TOKEN and check access to the requested data.",
+      code,
     );
   }
 
   if (response.status === 404) {
-    throw new SportmonksToolError(
+    return new SportmonksToolError(
       "not_found",
       "Sportmonks could not find the requested resource.",
       "Check the provided id or search term. If needed, use the 'search' tool first to find a valid id.",
-      responseBody,
+      code,
     );
   }
 
   if (response.status === 429) {
-    throw new SportmonksToolError(
+    return new SportmonksToolError(
       "rate_limit_error",
       "Sportmonks rate limited the request.",
       "Wait a moment and retry with the same request. Avoid repeated rapid calls.",
-      responseBody,
+      code,
     );
   }
 
-  throw new SportmonksToolError(
+  return new SportmonksToolError(
     "upstream_error",
     `Sportmonks returned HTTP ${response.status}.`,
-    "Retry later. If the error persists, relay the upstream response to the user or check Sportmonks status and endpoint permissions.",
-    responseBody,
+    "Check the request parameters and endpoint permissions. Retry later for a server error.",
+    code,
   );
 }
 
@@ -1070,7 +1092,8 @@ function errorResponse(error: unknown): ToolResponse {
                 type: error.kind,
                 message: error.message,
                 how_to_fix: error.howToFix,
-                details: error.details ?? null,
+                details: null,
+                code: error.apiCode,
               },
             },
             null,
@@ -2016,13 +2039,14 @@ async function fetchFixtureDetails(
     if (
       includes.includes("predictions") &&
       error instanceof SportmonksToolError &&
-      error.kind === "authentication_error"
+      error.kind === "authentication_error" &&
+      error.apiCode === 5002
     ) {
       throw new SportmonksToolError(
         "authentication_error",
-        "Sportmonks rejected the request. The predictions include requires a subscription with the predictions add-on.",
-        "Call the tool again without 'predictions' in includes for the remaining fixture data, or upgrade the Sportmonks subscription to include predictions. If other tools also fail, verify SPORTMONKS_API_TOKEN instead.",
-        error.details,
+        "Sportmonks denied an include. Predictions require the predictions add-on.",
+        "Retry without 'predictions' to check which include is restricted. Verify access before changing the subscription.",
+        error.apiCode,
       );
     }
     throw error;
@@ -2531,7 +2555,7 @@ async function fetchOdds(
   try {
     payload = await apiRequest(endpoint, params);
   } catch (error) {
-    if (error instanceof SportmonksToolError && error.kind === "authentication_error") {
+    if (error instanceof SportmonksToolError && error.kind === "authentication_error" && error.apiCode === 5007) {
       throw new SportmonksToolError(
         "authentication_error",
         type === "premium"
@@ -2540,7 +2564,7 @@ async function fetchOdds(
         type === "premium"
           ? "Retry with type='prematch' for the standard feed, or upgrade the Sportmonks subscription to include premium odds."
           : "Verify SPORTMONKS_API_TOKEN and confirm the subscription includes the pre-match odds feed.",
-        error.details,
+        error.apiCode,
       );
     }
     throw error;
@@ -3193,13 +3217,14 @@ async function fetchTransfers(params: {
     if (
       params.type === "rumour" &&
       error instanceof SportmonksToolError &&
-      error.kind === "authentication_error"
+      error.kind === "authentication_error" &&
+      error.apiCode === 5007
     ) {
       throw new SportmonksToolError(
         "authentication_error",
         "Sportmonks rejected the transfer rumours request. Rumours require a subscription with the transfer rumours add-on.",
         "Retry with type='confirmed' for confirmed transfers, or upgrade the Sportmonks subscription to include transfer rumours.",
-        error.details,
+        error.apiCode,
       );
     }
     throw error;
@@ -3363,12 +3388,12 @@ async function fetchMatchFacts(
   try {
     allFacts = await fetchAllPages(`/match-facts/${fixtureId}`);
   } catch (error) {
-    if (error instanceof SportmonksToolError && error.kind === "authentication_error") {
+    if (error instanceof SportmonksToolError && error.kind === "authentication_error" && error.apiCode === 5007) {
       throw new SportmonksToolError(
         "authentication_error",
         "Sportmonks rejected the match facts request. Match Facts require a subscription with the Match Facts add-on.",
         "Verify the subscription includes the Match Facts add-on. If other tools work, this fixture's data may simply not be covered.",
-        error.details,
+        error.apiCode,
       );
     }
     throw error;

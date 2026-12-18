@@ -28,7 +28,7 @@ This server exposes focused Sportmonks Football API tools for search, player/tea
 | `SPORTMONKS_LOG_FILE` | No | `<os.tmpdir()>/sportmonks-football-mcp.log` | Absolute path for the local tool-call log. Set to `off`, `none`, or empty to disable file logging |
 | `SPORTMONKS_DEBUG_URLS` | No | `off` | Set to `1`, `true`, `yes`, or `on` to log each outbound Sportmonks URL to stderr (with `api_token` redacted). Off by default |
 
-Sportmonks authentication follows the official `api_token` query parameter approach documented at https://docs.sportmonks.com/v3/welcome/authentication.
+The server sends the token in the `Authorization` header and keeps it out of request URLs.
 
 ## Installation
 
@@ -520,6 +520,8 @@ All tool errors are returned as JSON with this shape:
   }
 }
 ```
+
+The server never forwards raw upstream error bodies. An API error can also include a numeric `code`. A rejected token and denied access both use `authentication_error`. Only an explicit access denial produces guidance about a specific resource or include.
 
 ## Example Prompts
 

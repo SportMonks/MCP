@@ -363,7 +363,7 @@ describe("apiRequest", () => {
     process.env.SPORTMONKS_API_TOKEN = originalToken;
   });
 
-  it("uses football api base url and api_token auth", async () => {
+  it("sends the API token only in the Authorization header", async () => {
     const fetchMock = mockFetchJson({ data: [] });
     globalThis.fetch = fetchMock;
 
@@ -371,7 +371,8 @@ describe("apiRequest", () => {
 
     const calledUrl = new URL(fetchMock.mock.calls[0][0]);
     expect(calledUrl.origin + calledUrl.pathname).toBe(`${FOOTBALL_API_BASE_URL}/teams/14`);
-    expect(calledUrl.searchParams.get("api_token")).toBe("test-api-token");
+    expect(calledUrl.searchParams.has("api_token")).toBe(false);
+    expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe("test-api-token");
     expect(calledUrl.searchParams.get("include")).toBe("country");
   });
 
@@ -386,6 +387,23 @@ describe("apiRequest", () => {
     globalThis.fetch = mockFetchJson({ data: { error: "forbidden" }, status: 403 });
 
     await expect(apiRequest("/teams/14")).rejects.toThrow("Sportmonks rejected the request");
+  });
+
+  it.each([401, 403, 404, 422, 429, 503])("keeps raw HTTP %i errors out of tool output", async (status) => {
+    globalThis.fetch = mockFetchJson({ status, data: { message: "private-message", link: "?api_token=test-api-token" } });
+    const result = await apiRequest("/teams/14").catch(errorResponse);
+    expect(result).toMatchObject({ isError: true });
+    expect(JSON.stringify(result)).not.toMatch(/private-message|test-api-token/);
+  });
+
+  it.each(["network", "malformed JSON"])("keeps private %s details out of errors", async (failure) => {
+    globalThis.fetch = failure === "network"
+      ? vi.fn().mockRejectedValue(new Error("private-message"))
+      : vi.fn().mockResolvedValue(new Response("private-message"));
+    const result = await apiRequest("/teams/14").catch(errorResponse);
+    expect(result).toMatchObject({ isError: true });
+    expect(JSON.stringify(result)).toContain("upstream_error");
+    expect(JSON.stringify(result)).not.toContain("private-message");
   });
 
   it("throws a timeout error when the request takes too long", async () => {
@@ -1950,6 +1968,28 @@ describe("Tool Handlers", () => {
     });
     const parsed = parseToolJson(await toolMap.get("get_fixture_details")!.handler({ fixture_id: 19712000, includes: ["predictions"] }));
     expect(parsed.predictions).toEqual({ home_win: null, draw: null, away_win: null, btts: null, over_2_5: null, value_bets: [] });
+  });
+
+  it.each([
+    ["get_odds", { fixture_id: 1, type: "premium" }],
+    ["get_odds", { fixture_id: 1, type: "prematch" }],
+    ["get_transfers", { timeframe: "latest", type: "rumour" }],
+    ["get_match_facts", { fixture_id: 1, basis: "h2h" }],
+    ["get_fixture_details", { fixture_id: 1, includes: ["predictions"] }],
+  ] as const)("%s does not attribute invalid credentials to an add-on", async (tool, args) => {
+    for (const response of [
+      { status: 401, data: { code: 5007 } },
+      { status: 403, data: { message: "Forbidden" } },
+      { status: 403, data: { code: 5009 } },
+      { status: 403, data: { code: tool === "get_fixture_details" ? 5007 : 5002 } },
+    ]) {
+      globalThis.fetch = mockFetchJson(response);
+      await expect(toolMap.get(tool)!.handler(args)).rejects.toMatchObject({
+        kind: "authentication_error",
+        message: expect.not.stringMatching(/predictions|premium|odds|rumours|match facts/i),
+        howToFix: expect.stringContaining("SPORTMONKS_API_TOKEN"),
+      });
+    }
   });
 
   it("get_fixture_details surfaces a predictions add-on error, but keeps the generic auth error otherwise", async () => {
