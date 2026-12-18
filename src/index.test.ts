@@ -3146,7 +3146,7 @@ describe("Resources", () => {
   });
 
   it("fetches the OpenAPI spec lazily on read", async () => {
-    const spec = { openapi: "3.0.3", info: { title: "Test" } };
+    const spec = { openapi: "3.1.1", paths: { "/football/fixtures": { get: {} } } };
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       status: 200,
@@ -3159,9 +3159,24 @@ describe("Resources", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const calledUrl = String(fetchMock.mock.calls[0][0]);
-    expect(calledUrl).toBe("https://vercel-eight-cyan-93.vercel.app/openapi_spec.json");
+    expect(calledUrl).toBe("https://static.sportmonks.com/openapi_spec.json");
     expect(resource.contents[0].mimeType).toBe("application/json");
     expect(JSON.parse(resource.contents[0].text as string)).toEqual(spec);
+  });
+
+  it.each([
+    "<html>unavailable</html>",
+    JSON.stringify({ message: "Unavailable" }),
+    JSON.stringify({ openapi: "3.1.1", paths: {} }),
+    JSON.stringify({ openapi: "3.1.1", paths: { "/football/fixtures": {} } }),
+    JSON.stringify({ openapi: "3.1.1", paths: { "/other": { get: {} } } }),
+  ])("rejects a successful response without the Football API spec", async (body) => {
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(body));
+
+    await expect(readResource("sportmonks://openapi")).rejects.toMatchObject({
+      kind: "upstream_error",
+      message: expect.stringContaining("OpenAPI"),
+    });
   });
 
   it("wraps upstream failures as upstream_error", async () => {

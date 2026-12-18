@@ -19,7 +19,7 @@ import { performance } from "node:perf_hooks";
 
 const FOOTBALL_API_BASE_URL = "https://api.sportmonks.com/v3/football";
 const CORE_API_BASE_URL = "https://api.sportmonks.com/v3/core";
-const OPENAPI_SPEC_URL = "https://vercel-eight-cyan-93.vercel.app/openapi_spec.json";
+const OPENAPI_SPEC_URL = "https://static.sportmonks.com/openapi_spec.json";
 const DOCUMENTATION_RESOURCE_TEXT = `
 Sportmonks Football MCP Server
 
@@ -4345,7 +4345,17 @@ async function fetchOpenApiSpec() {
       );
     }
 
-    return JSON.stringify(await response.json(), null, 2);
+    const spec: unknown = await response.json();
+    const version = getString(spec, ["openapi"]);
+    if (!version?.startsWith("3.") || !isRecord(readPath(spec, ["paths", "/football/fixtures", "get"]))) {
+      throw new SportmonksToolError(
+        "upstream_error",
+        "The OpenAPI document is missing the Football API contract.",
+        "Retry later or report the unexpected document to Sportmonks.",
+      );
+    }
+
+    return JSON.stringify(spec, null, 2);
   } catch (error) {
     if (error instanceof SportmonksToolError) {
       throw error;
@@ -4359,7 +4369,11 @@ async function fetchOpenApiSpec() {
       );
     }
 
-    throw error;
+    throw new SportmonksToolError(
+      "upstream_error",
+      "Could not read the OpenAPI document.",
+      "Retry later. The OpenAPI host may be unavailable or returned invalid JSON.",
+    );
   } finally {
     clearTimeout(timeout);
   }
