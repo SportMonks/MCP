@@ -2368,7 +2368,7 @@ async function getStandings(leagueId: number) {
 
 async function fetchHistoricSeasons(leagueId: number) {
   const payload = await apiRequest(`/leagues/${leagueId}`, { include: "seasons" });
-  const league = getSingleResponseItem(payload, "League");
+  const league = getRequiredEntity(payload, "League");
   const seasons = toRecordArray(readPath(league, ["seasons"]));
 
   return seasons

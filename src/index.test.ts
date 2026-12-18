@@ -1425,6 +1425,22 @@ describe("Tool Handlers", () => {
     );
   });
 
+  it.each([
+    { data: { id: null, seasons: [] } },
+    { data: null, message: "No result(s) found" },
+    { message: "No result(s) found" },
+  ])("get_historic_seasons rejects a missing league", async (payload) => {
+    globalThis.fetch = mockFetchJson({ data: payload });
+    await expect(toolMap.get("get_historic_seasons")!.handler({ league_id: 501 }))
+      .rejects.toMatchObject({ kind: "not_found" });
+  });
+
+  it("get_historic_seasons preserves an empty history for a known league", async () => {
+    globalThis.fetch = mockFetchJson({ data: { data: { id: 501, seasons: [] } } });
+    const result = await toolMap.get("get_historic_seasons")!.handler({ league_id: 501 });
+    expect(parseToolJson(result)).toEqual([]);
+  });
+
   it("get_historic_seasons returns seasons sorted from most recent to oldest", async () => {
     globalThis.fetch = mockFetchJson({
       data: {
