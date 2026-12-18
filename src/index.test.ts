@@ -462,6 +462,9 @@ describe("apiRequest", () => {
     ["42", "-12", { retry_after_seconds: 42 }, "Wait 42 seconds"],
     ["5s", "1800000001", { reset_at: 1800000001 }, "1800000001"],
     ["1.5", "99999999999999999999", {}, "Avoid repeated"],
+    ["9007199254740991", "9007199254740992", { retry_after_seconds: Number.MAX_SAFE_INTEGER }, "Wait 9007199254740991 seconds"],
+    ["00000000000000001", "0000000000000000", { reset_at: 0 }, "Unix time 0"],
+    ["9007199254740992", "00000000000000001", {}, "Avoid repeated"],
     ["", "", {}, "Avoid repeated"],
   ] as const)("returns safe 429 timing for Retry-After=%s and reset=%s", async (retry, reset, expected, guidance) => {
     const headers = new Headers();

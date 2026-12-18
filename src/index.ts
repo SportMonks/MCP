@@ -823,7 +823,7 @@ async function apiRequest(
 
 function secondsHeader(headers: Headers, name: string) {
   const value = headers.get(name);
-  if (!value || !/^\d+$/.test(value)) return undefined;
+  if (!value || !/^\d{1,16}$/.test(value)) return undefined;
   const seconds = Number(value);
   return Number.isSafeInteger(seconds) ? seconds : undefined;
 }
