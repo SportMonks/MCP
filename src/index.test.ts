@@ -3273,27 +3273,62 @@ describe("Resources", () => {
     expect(resource.contents[0].text).toBe(DOCUMENTATION_RESOURCE_TEXT);
   });
 
-  it("fetches the OpenAPI spec lazily on read", async () => {
-    const spec = { openapi: "3.1.1", paths: { "/football/fixtures": { get: {} } } };
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: () => Promise.resolve(spec),
-      text: () => Promise.resolve(JSON.stringify(spec)),
-    });
-    globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
+  const spec = {
+    openapi: "3.1.1",
+    paths: { "/football/fixtures": { get: { operationId: "getAllFixtures" } } },
+  };
+
+  it("fetches the OpenAPI spec lazily from the configured host on read", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(Response.json(spec));
+    globalThis.fetch = fetchMock;
 
     const resource = await readResource("sportmonks://openapi");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const calledUrl = String(fetchMock.mock.calls[0][0]);
-    expect(calledUrl).toBe("https://static.sportmonks.com/openapi_spec.json");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://static.sportmonks.com/openapi_spec.json",
+      { signal: expect.any(AbortSignal), redirect: "error" },
+    );
     expect(resource.contents[0].mimeType).toBe("application/json");
     expect(JSON.parse(resource.contents[0].text as string)).toEqual(spec);
   });
 
+  it("reads a changed alias and a rollback without keeping a stale response", async () => {
+    const replacement = {
+      ...spec,
+      paths: {
+        ...spec.paths,
+        "/football/transfer-rumours/config": { get: { operationId: "getTransferRumoursConfig" } },
+      },
+    };
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json(spec))
+      .mockResolvedValueOnce(Response.json(replacement))
+      .mockResolvedValueOnce(Response.json(spec, { status: 503 }))
+      .mockResolvedValueOnce(Response.json(spec));
+
+    const read = async () => {
+      const resource = await readResource("sportmonks://openapi");
+      return JSON.parse(resource.contents[0].text as string);
+    };
+
+    expect(await read()).toEqual(spec);
+    expect(await read()).toEqual(replacement);
+    await expect(read()).rejects.toThrow("HTTP 503");
+    expect(await read()).toEqual(spec);
+  });
+
+  it.each([201, 206, 302])("rejects a matching document with HTTP %s", async (status) => {
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json(spec, { status }));
+    await expect(readResource("sportmonks://openapi")).rejects.toThrow("HTTP " + status);
+  });
+
   it.each([
-    JSON.stringify({ openapi: "2.0", paths: { "/football/fixtures": { get: {} } } }),
+    JSON.stringify({ ...spec, openapi: "2.0.0" }),
+    JSON.stringify({ ...spec, openapi: "3.invalid" }),
+    JSON.stringify({ ...spec, openapi: "3.1" }),
+    JSON.stringify({ openapi: "3.1.1", paths: { "/football/fixtures": { get: {} } } }),
+    JSON.stringify({ ...spec, paths: { "/football/fixtures": { get: { operationId: "other" } } } }),
     JSON.stringify({ message: "Unavailable" }),
     JSON.stringify({ openapi: "3.1.1", paths: {} }),
     JSON.stringify({ openapi: "3.1.1", paths: { "/football/fixtures": {} } }),

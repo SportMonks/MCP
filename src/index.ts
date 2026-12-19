@@ -4389,9 +4389,12 @@ async function fetchOpenApiSpec() {
 
   try {
     logUpstreamUrl(new URL(OPENAPI_SPEC_URL));
-    const response = await fetch(OPENAPI_SPEC_URL, { signal: controller.signal });
+    const response = await fetch(OPENAPI_SPEC_URL, {
+      signal: controller.signal,
+      redirect: "error",
+    });
 
-    if (!response.ok) {
+    if (response.status !== 200) {
       throw new SportmonksToolError(
         "upstream_error",
         `Failed to fetch OpenAPI spec. HTTP ${response.status}.`,
@@ -4401,7 +4404,8 @@ async function fetchOpenApiSpec() {
 
     const spec: unknown = await response.json();
     const version = getString(spec, ["openapi"]);
-    if (!version?.startsWith("3.") || !isRecord(readPath(spec, ["paths", "/football/fixtures", "get"]))) {
+    const operation = getString(spec, ["paths", "/football/fixtures", "get", "operationId"]);
+    if (!version || !/^3\.\d+\.\d+$/.test(version) || operation !== "getAllFixtures") {
       throw new SportmonksToolError(
         "upstream_error",
         "The OpenAPI document is missing the Football API contract.",
