@@ -10,10 +10,12 @@ import {
   ListPromptsRequestSchema,
   GetPromptRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { CURRENT_CATALOGUE, PREVIOUS_CATALOGUE } from "./openapi-operations.js";
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -4383,6 +4385,41 @@ const resources: ResourceDefinition[] = [
   },
 ];
 
+// Keep the full request and response structure, including filter and include
+// options. Ignore text edits and sample payloads, but keep filter syntax.
+function catalogueValue(key: string, value: unknown): unknown {
+  if ((key === "example" || key === "examples") && typeof value !== "string") return value !== null;
+  if ((key === "description" || key === "summary") && typeof value === "string" &&
+      !value.includes("Available filter names:")) {
+    return value.trim() ? "*" : "";
+  }
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]]));
+}
+
+function hasFootballContract(document: unknown): boolean {
+  const version = getString(document, ["openapi"]);
+  const source = readPath(document, ["info", "x-provenance"]);
+  const paths = readPath(document, ["paths"]);
+  const components = readPath(document, ["components"]);
+  if (!version || !/^3\.\d+\.\d+$/.test(version) || !getString(document, ["info", "title"]) ||
+      !getString(document, ["info", "version"]) || !isRecord(source) ||
+      source.vendorable !== true || source.probes_used !== true ||
+      typeof source.probe_count !== "number" || !Number.isSafeInteger(source.probe_count) || source.probe_count <= 0 ||
+      !isRecord(paths) || source.probe_count > Object.keys(paths).length || !isRecord(components) ||
+      !isRecord(components.schemas)) return false;
+
+  const catalogue = JSON.stringify([paths, components], catalogueValue);
+  const fingerprint = createHash("sha256").update(catalogue).digest("hex");
+  const approved = fingerprint === CURRENT_CATALOGUE &&
+    [source.evidence_sha256, source.responses_sha256].every(value =>
+      typeof value === "string" && /^[a-f0-9]{64}$/.test(value));
+  const rollback = fingerprint === PREVIOUS_CATALOGUE &&
+    readPath(source, ["reviewed_contract", "live_probes_rerun"]) === false &&
+    !("evidence_sha256" in source);
+  return approved || rollback;
+}
+
 async function fetchOpenApiSpec() {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
@@ -4403,9 +4440,7 @@ async function fetchOpenApiSpec() {
     }
 
     const spec: unknown = await response.json();
-    const version = getString(spec, ["openapi"]);
-    const operation = getString(spec, ["paths", "/football/fixtures", "get", "operationId"]);
-    if (!version || !/^3\.\d+\.\d+$/.test(version) || operation !== "getAllFixtures") {
+    if (!hasFootballContract(spec)) {
       throw new SportmonksToolError(
         "upstream_error",
         "The OpenAPI document is missing the Football API contract.",

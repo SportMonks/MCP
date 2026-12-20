@@ -499,6 +499,10 @@ The server exposes two MCP Resources. Fetch them via `resources/read` (or `@`-me
 | `sportmonks://documentation` | `text/plain` | Server overview: tool list, behavior notes, links to official Sportmonks docs |
 | `sportmonks://openapi` | `application/json` | Official Sportmonks Football OpenAPI spec (fetched fresh on every read) |
 
+The reader accepts two reviewed Football catalogues for rollout and rollback. An incomplete or unrecognised download returns an upstream error. Tool discovery remains available.
+
+Before changing the alias, follow **Reviewing changes** in the OpenApi repository's `docs/sdk-contract.md`. The fingerprint covers `paths` and `components` including parameters, model fields, list order, string examples and legacy filter syntax. Even additions can require approval. Update `src/openapi-operations.ts` and the Go agent together. Test both files through the resource and reject an incomplete copy. The fingerprint checks catalogue completeness. Use the release verifier for exact file integrity.
+
 Claude Code does not auto-load resources — users attach them explicitly via `@`-mention when needed.
 
 ## Observability

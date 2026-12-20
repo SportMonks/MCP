@@ -5,6 +5,12 @@ vi.hoisted(() => {
   process.env.VITEST = "true";
 });
 
+// The two small resource fixtures below use the same catalogue check as production.
+vi.mock("./openapi-operations.js", () => ({
+  PREVIOUS_CATALOGUE: "b80cd890d05cec06cb238c790e954071a2856eacbb1d29e1b77c20c211607985",
+  CURRENT_CATALOGUE: "042aad9110e04c5024d6b5273e85a6927ffe7a04e1cf380c4e9592afb1ec31a0",
+}));
+
 vi.mock("@modelcontextprotocol/sdk/server/index.js", () => {
   class MockServer {
     setRequestHandler = vi.fn();
@@ -3273,9 +3279,43 @@ describe("Resources", () => {
     expect(resource.contents[0].text).toBe(DOCUMENTATION_RESOURCE_TEXT);
   });
 
+  const model = { $ref: "#/components/schemas/Item" };
+  const group = { type: "array", items: model };
+  const include = { in: "query", name: "include", schema: { type: "string" }, "x-includes": ["weatherreport"] };
+
+  function route(operationId: string, parameters: unknown[] = [], properties: Record<string, unknown> = { data: model }) {
+    const schema = { type: "object", properties };
+    const success = { description: "OK", content: { "application/json": { schema } } };
+    return { get: { operationId, summary: operationId, parameters, responses: { "200": success } } };
+  }
+
   const spec = {
     openapi: "3.1.1",
-    paths: { "/football/fixtures": { get: { operationId: "getAllFixtures" } } },
+    info: {
+      title: "Sportmonks Football API",
+      version: "3.0.0",
+      "x-provenance": { vendorable: true, probes_used: true, probe_count: 2, reviewed_contract: { live_probes_rerun: false } },
+    },
+    components: { schemas: { Item: { type: "object", properties: { id: { type: "integer" } } } } },
+    paths: {
+      "/football/fixtures": route("getAllFixtures", [include], { data: group }),
+      "/core/cities/{id}": route("getCityById", [
+        { in: "path", name: "id", required: true, schema: { type: "integer" } },
+      ]),
+    },
+  };
+  const replacement = {
+    ...spec,
+    info: { ...spec.info, "x-provenance": {
+      vendorable: true, probes_used: true, probe_count: 3,
+      evidence_sha256: "b".repeat(64), responses_sha256: "c".repeat(64),
+    } },
+    paths: {
+      ...spec.paths,
+      "/football/transfer-rumours/config": route("getTransferRumoursConfig", [], {
+        fee: group, statuses: group, transfers: group,
+      }),
+    },
   };
 
   it("fetches the OpenAPI spec lazily from the configured host on read", async () => {
@@ -3294,16 +3334,10 @@ describe("Resources", () => {
   });
 
   it("reads a changed alias and a rollback without keeping a stale response", async () => {
-    const replacement = {
-      ...spec,
-      paths: {
-        ...spec.paths,
-        "/football/transfer-rumours/config": { get: { operationId: "getTransferRumoursConfig" } },
-      },
-    };
     globalThis.fetch = vi.fn()
       .mockResolvedValueOnce(Response.json(spec))
       .mockResolvedValueOnce(Response.json(replacement))
+      .mockResolvedValueOnce(Response.json({ ...replacement, paths: spec.paths }))
       .mockResolvedValueOnce(Response.json(spec, { status: 503 }))
       .mockResolvedValueOnce(Response.json(spec));
 
@@ -3314,8 +3348,73 @@ describe("Resources", () => {
 
     expect(await read()).toEqual(spec);
     expect(await read()).toEqual(replacement);
+    await expect(read()).rejects.toThrow("missing the Football API contract");
     await expect(read()).rejects.toThrow("HTTP 503");
     expect(await read()).toEqual(spec);
+  });
+
+  it.each([
+    ["only fixtures", { ...spec, paths: { "/football/fixtures": spec.paths["/football/fixtures"] } }],
+    ["lost Config", { ...replacement, paths: spec.paths }],
+    ["missing rollback marker", { ...spec, info: { ...spec.info, "x-provenance": {
+      ...spec.info["x-provenance"], reviewed_contract: {},
+    } } }],
+    ["no probe results", { ...spec, info: { ...spec.info, "x-provenance": {
+      ...spec.info["x-provenance"], probes_used: false,
+    } } }],
+    ["missing response digest", { ...replacement, info: { ...replacement.info, "x-provenance": {
+      ...replacement.info["x-provenance"], responses_sha256: null,
+    } } }],
+    ["draft", { ...spec, info: {
+      ...spec.info, "x-provenance": { ...spec.info["x-provenance"], vendorable: false },
+    } }],
+    ["wrong operation ID", { ...spec, paths: { ...spec.paths, "/football/fixtures": route("getOther") } }],
+    ["path substitution", { ...spec, paths: {
+      "/football/fixtures": spec.paths["/football/fixtures"],
+      "/core/other/{id}": spec.paths["/core/cities/{id}"],
+    } }],
+    ["missing path parameter", { ...spec, paths: { ...spec.paths, "/core/cities/{id}": route("getCityById") } }],
+    ["broken component reference", { ...spec, components: { schemas: {} } }],
+    ["empty model", { ...spec, components: { schemas: { Item: { type: "object", properties: {} } } } }],
+    ["incomplete Config", { ...replacement, paths: {
+      ...spec.paths, "/football/transfer-rumours/config": route("getTransferRumoursConfig", [], { fee: group }),
+    } }],
+    ["missing evidence", { ...replacement, info: spec.info }],
+    ["an incorrect model field", { ...spec, components: { schemas: {
+      Item: { type: "object", properties: { id: { type: "string" } } },
+    } } }],
+    ["a replaced model", { ...spec, components: { schemas: {
+      Item: { ...spec.components.schemas.Item, $ref: "#/components/schemas/Other" },
+    } } }],
+    ["missing success schema", { ...spec, paths: {
+      ...spec.paths,
+      "/football/fixtures": { get: { ...spec.paths["/football/fixtures"].get, responses: {} } },
+    } }],
+  ])("rejects an incomplete contract with %s", async (_, body) => {
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json(body));
+    await expect(readResource("sportmonks://openapi")).rejects.toMatchObject({ kind: "upstream_error" });
+  });
+
+  it.each([
+    ["no query parameters", route("getAllFixtures", [], { data: group })],
+    ["a duplicate query parameter", route("getAllFixtures", [include, include], { data: group })],
+    ["a missing include list", route("getAllFixtures", [{ ...include, "x-includes": [] }], { data: group })],
+    ["a single fixture", route("getAllFixtures", [include])],
+    ["an empty data schema", route("getAllFixtures", [include], { data: {} })],
+    ["no array items", route("getAllFixtures", [include], { data: { type: "array" } })],
+    ["an empty summary", { get: { ...spec.paths["/football/fixtures"].get, summary: " " } }],
+  ])("rejects a fixtures catalogue with %s", async (_, fixtures) => {
+    const body = { ...spec, paths: { ...spec.paths, "/football/fixtures": fixtures } };
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json(body));
+    await expect(readResource("sportmonks://openapi")).rejects.toMatchObject({ kind: "upstream_error" });
+  });
+
+  it("allows revised prose without altering the returned document", async () => {
+    const body = structuredClone(spec);
+    body.paths["/football/fixtures"].get.summary = "All upcoming fixtures";
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json(body));
+    const resource = await readResource("sportmonks://openapi");
+    expect(JSON.parse(resource.contents[0].text)).toEqual(body);
   });
 
   it.each([201, 206, 302])("rejects a matching document with HTTP %s", async (status) => {
