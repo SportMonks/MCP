@@ -4406,12 +4406,16 @@ function hasFootballContract(document: unknown): boolean {
       !getString(document, ["info", "version"]) || !isRecord(source) ||
       source.vendorable !== true || source.probes_used !== true ||
       typeof source.probe_count !== "number" || !Number.isSafeInteger(source.probe_count) || source.probe_count <= 0 ||
-      !isRecord(paths) || source.probe_count > Object.keys(paths).length || !isRecord(components) ||
-      !isRecord(components.schemas)) return false;
+      !isRecord(paths) || !isRecord(components) || !isRecord(components.schemas)) return false;
+
+  const pathCount = Object.keys(paths).length;
+  if (source.probe_count > pathCount) return false;
 
   const catalogue = JSON.stringify([paths, components], catalogueValue);
   const fingerprint = createHash("sha256").update(catalogue).digest("hex");
+  // Only the pinned rollback predates full coverage of the documented paths.
   const approved = fingerprint === CURRENT_CATALOGUE &&
+    source.probe_count === pathCount && !("restricted" in source) &&
     [source.evidence_sha256, source.responses_sha256].every(value =>
       typeof value === "string" && /^[a-f0-9]{64}$/.test(value));
   const rollback = fingerprint === PREVIOUS_CATALOGUE &&

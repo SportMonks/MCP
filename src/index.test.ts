@@ -3294,7 +3294,8 @@ describe("Resources", () => {
     info: {
       title: "Sportmonks Football API",
       version: "3.0.0",
-      "x-provenance": { vendorable: true, probes_used: true, probe_count: 2, reviewed_contract: { live_probes_rerun: false } },
+      // The pinned rollback predates full probe coverage.
+      "x-provenance": { vendorable: true, probes_used: true, probe_count: 1, reviewed_contract: { live_probes_rerun: false } },
     },
     components: { schemas: { Item: { type: "object", properties: { id: { type: "integer" } } } } },
     paths: {
@@ -3353,6 +3354,13 @@ describe("Resources", () => {
     expect(await read()).toEqual(spec);
   });
 
+  it.each([1, 2, 4])("rejects a three-path replacement with probe count %i", async (count) => {
+    const body = structuredClone(replacement);
+    body.info["x-provenance"].probe_count = count;
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json(body));
+    await expect(readResource("sportmonks://openapi")).rejects.toMatchObject({ kind: "upstream_error" });
+  });
+
   it.each([
     ["only fixtures", { ...spec, paths: { "/football/fixtures": spec.paths["/football/fixtures"] } }],
     ["lost Config", { ...replacement, paths: spec.paths }],
@@ -3364,6 +3372,12 @@ describe("Resources", () => {
     } } }],
     ["missing response digest", { ...replacement, info: { ...replacement.info, "x-provenance": {
       ...replacement.info["x-provenance"], responses_sha256: null,
+    } } }],
+    ["stale probe restrictions", { ...replacement, info: { ...replacement.info, "x-provenance": {
+      ...replacement.info["x-provenance"], restricted: { operations: {} },
+    } } }],
+    ["null probe restrictions", { ...replacement, info: { ...replacement.info, "x-provenance": {
+      ...replacement.info["x-provenance"], restricted: null,
     } } }],
     ["draft", { ...spec, info: {
       ...spec.info, "x-provenance": { ...spec.info["x-provenance"], vendorable: false },
