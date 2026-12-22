@@ -433,6 +433,22 @@ describe("apiRequest", () => {
     expect(JSON.stringify(result)).not.toMatch(/private-message|test-api-token/);
   });
 
+  it.each([5001, 5013])("get_fixture_details reports include error %i without upstream text", async (code) => {
+    globalThis.fetch = mockFetchJson({
+      status: 404,
+      data: { code, message: "private-message", link: "?api_token=test-api-token" },
+    });
+
+    const result = await toolMap.get("get_fixture_details")!.handler({ fixture_id: 42, includes: ["xg"] }).catch(errorResponse);
+    expect(parseToolJson(result).error).toMatchObject({
+      type: "upstream_error",
+      code,
+      message: expect.stringMatching(code === 5001 ? /unknown include/i : /unavailable relation/i),
+      how_to_fix: expect.stringMatching(/include/i),
+    });
+    expect(JSON.stringify(result)).not.toMatch(/private-message|test-api-token|check the provided id/i);
+  });
+
   it.each(["network", "malformed JSON"])("keeps private %s details out of errors", async (failure) => {
     globalThis.fetch = failure === "network"
       ? vi.fn().mockRejectedValue(new Error("private-message"))
@@ -1776,6 +1792,19 @@ describe("Tool Handlers", () => {
     expect(fallbackLeaguePath).toBe("/v3/football/leagues/501");
     expect(fallbackLeagueIncludes).toBe("currentseason");
     expect(seasonPath).toBe("/v3/football/standings/seasons/23456");
+  });
+
+  it.each([5001, 5013])("get_standings skips season fallback on live include error %i", async (code) => {
+    globalThis.fetch = mockFetchJson(
+      { data: { id: 501, name: "Premiership" } },
+      { status: 404, data: { code } },
+    );
+
+    await expect(toolMap.get("get_standings")!.handler({ id: 501 })).rejects.toMatchObject({
+      kind: "upstream_error",
+      apiCode: code,
+    });
+    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
   });
 
   it("get_standings still surfaces non-404 errors from the live endpoint", async () => {

@@ -263,7 +263,7 @@ Constraint:
 
 ### `get_standings`
 
-Get the standings table for a league. Tries the live endpoint first; if no live standings are returned (including 404 responses for competitions between phases), falls back to season-based standings using the league's current season.
+Get the standings table for a league. An empty result or plain 404 from the live endpoint triggers a lookup for the league's current season. Include errors (404 codes 5001 and 5013) surface as `upstream_error` with the API code.
 
 Inputs:
 - `id` (required)

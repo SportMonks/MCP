@@ -43,7 +43,7 @@ One JSON object per line (JSONL). Each entry records a single `tools/call` reque
 | `authentication_error` | Missing token, invalid token, or the token does not cover the requested endpoint/subscription tier | Verify `SPORTMONKS_API_TOKEN` and check the subscription in MySportmonks |
 | `not_found` | Sportmonks does not have the requested id | Confirm the id with the `search` tool; check subscription access |
 | `rate_limit_error` | Sportmonks rate limit hit | Wait and retry; avoid rapid bursts |
-| `upstream_error` | Sportmonks returned a non-2xx outside the handled statuses, or a request timed out (`>20s`) | Check Sportmonks status; inspect `details` in the error response |
+| `upstream_error` | Unknown include (404 code 5001), unavailable relation (404 code 5013), other unhandled HTTP errors or a timeout (`>20s`) | Check the endpoint's supported includes for 5001 and 5013. For other errors, check Sportmonks status. |
 | `tool_error` | Unknown tool name, or an unexpected exception not classified above | Call `tools/list` to confirm the tool name |
 
 The full `how_to_fix` guidance is included in the JSON error response returned to the MCP client, not in the log line.
@@ -100,7 +100,7 @@ When `error_kind` is `upstream_error` or `not_found`, use this to know which Spo
 | `get_matches` (live) | `/football/livescores/inplay` |
 | `get_match_preview` | `/football/fixtures/{id}` + `/football/fixtures/head-to-head/{a}/{b}` |
 | `get_fixture_details` | `/football/fixtures/{id}` (with `include=predictions`, the whole request requires the predictions add-on; a missing add-on surfaces as `authentication_error`. The `xg` include maps to the `xGFixture` relation; the `referees` include maps to `referees.referee`; the `tv_stations` include maps to `tvStations.tvStation;tvStations.country` — pivot rows are one per station per broadcast country, grouped MCP-side by country name with per-country name dedupe) |
-| `get_standings` | `/football/standings/live/leagues/{id}` first (`include=participant;details;group;round`); on empty/404, falls back to `/football/leagues/{id}?include=currentseason` then `/football/standings/seasons/{current_season_id}` (same includes). group/round surfaced per row; group-stage rows sorted by group then position |
+| `get_standings` | `/football/standings/live/leagues/{id}` first (`include=participant;details;group;round`). An empty result or plain 404 triggers `/football/leagues/{id}?include=currentseason` then `/football/standings/seasons/{current_season_id}` (same includes). Include errors 5001 and 5013 stop the lookup. Group and round appear per row, with group-stage rows sorted by group then position. |
 | `get_historic_seasons` | `/football/leagues/{id}?include=seasons` |
 | `get_topscorers` | `/football/topscorers/seasons/{id}` |
 | `get_odds` (prematch) | `/football/odds/pre-match/fixtures/{fixture_id}` + optional `markets:{id};bookmakers:{id}` filters; on empty data, `/football/fixtures/{fixture_id}?select=id,has_odds,has_premium_odds` distinguishes unknown fixtures (`not_found`) and sets `meta.empty_reason` from the has_odds flags. Cap is trimmed to whole market+bookmaker blocks |

@@ -855,6 +855,17 @@ async function apiError(response: Response) {
   }
 
   if (response.status === 404) {
+    if (code === 5001 || code === 5013) {
+      return new SportmonksToolError(
+        "upstream_error",
+        code === 5001
+          ? "Sportmonks reported an unknown include."
+          : "Sportmonks reported an unavailable relation for this resource.",
+        "Remove any optional includes. If the error persists, check the tool's built-in includes against the endpoint.",
+        code,
+      );
+    }
+
     return new SportmonksToolError(
       "not_found",
       "Sportmonks could not find the requested resource.",
@@ -2359,11 +2370,8 @@ const STANDINGS_PER_PAGE = 50;
 async function fetchStandings(leagueId: number) {
   await getEntityReference(leagueId, "league");
 
-  // Step 1: try live standings. Pull a wide page so competitions with 36+ rows
-  // (e.g. Champions League league phase) come back complete without paging.
-  // Sportmonks may return either 200 with an empty/placeholder list or 404
-  // when no live standings are available; treat both as "fall through to the
-  // season-based fallback" rather than surfacing 404 as a terminal error.
+  // Step 1: try live standings. Fall back on an empty/placeholder list or a
+  // missing resource. Include errors also use HTTP 404 and must propagate.
   let liveRows: ReturnType<typeof mapStanding>[] = [];
   let liveUpstreamHasMore: boolean | null = null;
   try {
