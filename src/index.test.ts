@@ -1251,6 +1251,30 @@ describe("Tool Handlers", () => {
     expect(calledUrl.searchParams.get("include")).toBe("player;position");
   });
 
+  const league = { data: { id: 501, currentseason: { id: 23456 } } };
+  describe.each([
+    { tool: "get_squad", source: "current", args: { team_id: 14 }, setup: [] },
+    { tool: "get_squad", source: "historic", args: { team_id: 14, season_id: 2024 }, setup: [] },
+    { tool: "get_standings", source: "live", args: { id: 501 }, setup: [league] },
+    { tool: "get_standings", source: "season", args: { id: 501 }, setup: [league, { data: [] }, league] },
+  ])("$tool ($source)", ({ tool, args, setup }) => {
+    it.each([
+      { count: 50, hasMore: undefined },
+      { count: 51, hasMore: false },
+      { count: 1, hasMore: true },
+    ])("reports an uncapped list of $count rows with has_more=$hasMore", async ({ count, hasMore }) => {
+      const data = Array.from({ length: count }, (_, i) => ({ player_id: i + 1, position: i + 1 }));
+      const list = hasMore === undefined ? { data } : { data, pagination: { has_more: hasMore } };
+      const fetchMock = mockFetchJson(...setup, { data: list });
+      globalThis.fetch = fetchMock;
+
+      const parsed = parseToolJson(await toolMap.get(tool)!.handler(args));
+      expect(parsed.data).toHaveLength(count);
+      expect(parsed.meta).toEqual({ returned: count, cap: null, possibly_more: hasMore === true });
+      expect(new URL(fetchMock.mock.calls[setup.length][0]).searchParams.has("per_page")).toBe(false);
+    });
+  });
+
   it("get_matches uses the exact team date-range endpoint for upcoming team fixtures", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-04-08T10:00:00"));
@@ -1690,7 +1714,7 @@ describe("Tool Handlers", () => {
 
     expect(standingsUrl.pathname).toBe("/v3/football/standings/live/leagues/501");
     expect(standingsUrl.searchParams.get("include")).toBe("participant;details;group;round");
-    expect(Number(standingsUrl.searchParams.get("per_page"))).toBeGreaterThanOrEqual(36);
+    expect(standingsUrl.searchParams.get("per_page")).toBeNull();
   });
 
   it("get_standings surfaces group and round and orders group-stage rows by group then position", async () => {

@@ -199,7 +199,7 @@ Output:
 
 ### `get_squad`
 
-Get the current or historic squad for a team.
+Get the current or historic squad for a team. The tool returns the full list and sets `meta.cap` to `null`.
 
 Inputs:
 - `team_id` (required)
@@ -263,7 +263,7 @@ Constraint:
 
 ### `get_standings`
 
-Get the standings table for a league. An empty result or plain 404 from the live endpoint triggers a lookup for the league's current season. Include errors (404 codes 5001 and 5013) surface as `upstream_error` with the API code.
+Get the standings table for a league. The tool returns the full table and sets `meta.cap` to `null`. An empty result or plain 404 from the live endpoint triggers a lookup for the league's current season. Include errors (404 codes 5001 and 5013) surface as `upstream_error` with the API code.
 
 Inputs:
 - `id` (required)

@@ -61,6 +61,7 @@ Behavior Notes
   get_season_stats, get_fixture_lineup_stats, get_transfers, get_match_facts) return an envelope
   '{ "data": [...], "meta": { "returned", "cap", "possibly_more", "date_window?", "stat_types?" } }'.
   Use 'meta.possibly_more' to detect server-side or local truncation.
+  'meta.cap' is null for get_squad and get_standings, which have no row limit.
 - get_pressure_index returns a '{ "data", "meta" }' envelope where meta is
   '{ "returned", "cap", "possibly_more", "mode" }'; data is mode-dependent (summary aggregates or a
   per-minute timeline), not a flat list.
@@ -1081,7 +1082,7 @@ function recordToolCall(entry: ToolCallLogEntry) {
 
 interface ListMeta {
   returned: number;
-  cap: number;
+  cap: number | null;
   possibly_more: boolean;
   date_window?: { start: string; end: string };
   stat_types?: string[];
@@ -1093,14 +1094,14 @@ interface ListMeta {
 
 function buildListMeta(
   returned: number,
-  cap: number,
+  cap: number | null,
   upstreamHasMore: boolean | null,
   dateWindow?: { start: string; end: string },
 ): ListMeta {
   const meta: ListMeta = {
     returned,
     cap,
-    possibly_more: upstreamHasMore === true || returned >= cap,
+    possibly_more: upstreamHasMore === true || (cap !== null && returned >= cap),
   };
   if (dateWindow) meta.date_window = dateWindow;
   return meta;
@@ -1915,8 +1916,6 @@ async function getMatches(id: number, type: MatchEntityType, timeframe: MatchTim
   return jsonResponse(listResponse(data, meta));
 }
 
-const SQUAD_PER_PAGE = 50;
-
 async function fetchSquad(teamId: number, seasonId?: number) {
   const endpoint =
     seasonId === undefined
@@ -1927,7 +1926,7 @@ async function fetchSquad(teamId: number, seasonId?: number) {
       ? "player;position;detailedPosition"
       : "player;position";
 
-  const payload = await apiRequest(endpoint, { include, per_page: SQUAD_PER_PAGE });
+  const payload = await apiRequest(endpoint, { include });
   const upstreamHasMore = getBoolean(payload, ["pagination", "has_more"]);
 
   const data = getResponseItems(payload).map((record) => {
@@ -1965,7 +1964,7 @@ async function fetchSquad(teamId: number, seasonId?: number) {
 
   return {
     data,
-    meta: buildListMeta(data.length, SQUAD_PER_PAGE, upstreamHasMore),
+    meta: buildListMeta(data.length, null, upstreamHasMore),
   };
 }
 
@@ -2365,8 +2364,6 @@ function isUsableStandingRow(row: ReturnType<typeof mapStanding>): boolean {
   return row.team.id !== null || row.team.name !== null || row.position !== null;
 }
 
-const STANDINGS_PER_PAGE = 50;
-
 async function fetchStandings(leagueId: number) {
   await getEntityReference(leagueId, "league");
 
@@ -2377,7 +2374,6 @@ async function fetchStandings(leagueId: number) {
   try {
     const livePayload = await apiRequest(`/standings/live/leagues/${leagueId}`, {
       include: "participant;details;group;round",
-      per_page: STANDINGS_PER_PAGE,
     });
     liveRows = sortStandings(getResponseItems(livePayload).map(mapStanding).filter(isUsableStandingRow));
     liveUpstreamHasMore = getBoolean(livePayload, ["pagination", "has_more"]);
@@ -2390,7 +2386,7 @@ async function fetchStandings(leagueId: number) {
   if (liveRows.length > 0) {
     return {
       data: liveRows,
-      meta: buildListMeta(liveRows.length, STANDINGS_PER_PAGE, liveUpstreamHasMore),
+      meta: buildListMeta(liveRows.length, null, liveUpstreamHasMore),
     };
   }
 
@@ -2408,19 +2404,18 @@ async function fetchStandings(leagueId: number) {
   if (currentSeasonId === null) {
     return {
       data: [],
-      meta: buildListMeta(0, STANDINGS_PER_PAGE, false),
+      meta: buildListMeta(0, null, false),
     };
   }
 
   const seasonPayload = await apiRequest(`/standings/seasons/${currentSeasonId}`, {
     include: "participant;details;group;round",
-    per_page: STANDINGS_PER_PAGE,
   });
   const seasonRows = sortStandings(getResponseItems(seasonPayload).map(mapStanding).filter(isUsableStandingRow));
   const upstreamHasMore = getBoolean(seasonPayload, ["pagination", "has_more"]);
   return {
     data: seasonRows,
-    meta: buildListMeta(seasonRows.length, STANDINGS_PER_PAGE, upstreamHasMore),
+    meta: buildListMeta(seasonRows.length, null, upstreamHasMore),
   };
 }
 
