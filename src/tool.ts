@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 type ToolErrorKind =
   | "authentication_error"
   | "not_found"
@@ -54,4 +56,39 @@ export function secondsHeader(headers: Headers, name: string) {
   if (!value || !/^\d{1,16}$/.test(value)) return undefined;
   const seconds = Number(value);
   return Number.isSafeInteger(seconds) ? seconds : undefined;
+}
+
+export function readOnlyTool<T extends z.ZodRawShape>(
+  name: string,
+  description: string,
+  input: z.ZodObject<T>,
+  run: (args: z.output<z.ZodObject<T>>) => Promise<unknown>,
+): ToolDefinition {
+  const strict = input.strict();
+  const { $schema, ...schema } = z.toJSONSchema(strict, { target: "draft-7", io: "input" });
+  return {
+    name,
+    description,
+    inputSchema: {
+      ...schema,
+      type: "object",
+      properties: schema.properties ?? {},
+      required: schema.required ?? [],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+    async handler(args) {
+      const parsed = strict.safeParse(args);
+      if (!parsed.success) {
+        const field = parsed.error.issues[0]?.path[0];
+        const known = typeof field === "string" && Object.hasOwn(input.shape, field);
+        throw new SportmonksToolError(
+          "validation_error",
+          known ? `Invalid or missing ${field}.` : "Unexpected tool arguments.",
+          `Use only the fields listed for ${name}. Never supply credentials in tool arguments.`,
+        );
+      }
+      return jsonResponse(await run(parsed.data));
+    },
+  };
 }

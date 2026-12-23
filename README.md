@@ -1,24 +1,19 @@
 # Sportmonks Football MCP Server
 
-> ** BETA** — This server is currently in beta. Functionality may change and edge cases may be unhandled. It is a **companion tool for AI-assisted exploration of the Sportmonks Football API, not a production API client.** Use it to chat with your data, prototype, and learn the API shape; for production workloads keep using the Sportmonks Football API 3.0 directly.
->
-> We actively welcome feedback — see the [Feedback](#feedback) section below.
+**Beta.** Explore football data, troubleshoot queries and get prompts for building apps with your AI assistant. Production apps should call the Sportmonks Football API 3.0 directly from a backend.
 
-Model Context Protocol (MCP) server for the official Sportmonks Football API 3.0.
-
-This server exposes focused Sportmonks Football API tools for search, player/team/league/coach/referee/venue lookup, squads, fixtures, standings, seasons, topscorers, odds, season statistics, per-fixture player statistics, match pressure index, transfers, match news, match facts, commentary key moments, team of the week, and team rivals.
+The source checkout provides **25 read-only tools**. It keeps all 24 existing tools and adds `get_app_starter`. [Install from source](#install-from-source) for the new match options, offline API reference and app prompts. The published npm package may lag behind this branch.
 
 ## Features
 
-- Focused MCP tools instead of a broad raw API surface
-- Typed input schemas plus runtime validation on every tool
-- JSON output for every tool response, including error responses
-- Descriptive errors with a `how_to_fix` field for the LLM
-- Pagination metadata (`returned`, `cap`, `possibly_more`, `date_window`) on every list-style tool so the LLM knows when results were truncated
-- Built on official Sportmonks Football API 3.0 endpoints
-- Player current-team resolution iterates candidate clubs and rejects national-team relations, so `current_team` returns the player's club rather than their country
-- Unknown ids surface as typed `not_found` errors instead of all-null rows or silent empties — across the entity lookups (`get_player`, `get_team`, `get_league`, `get_coach`, `get_referee`, `get_venue`), the fixture lookups (`get_fixture_details`, `get_match_preview`), `get_standings`, `get_historic_seasons`, `get_rivals`, and `get_totw`; partial-coverage tools still return a clean empty result for real-but-uncovered ids
-- Responses use compact JSON. The server validates choices before making requests and loads type and state dictionaries only when needed. Live scores are fetched on every request.
+| I want to… | Start here |
+| --- | --- |
+| See a team's last five scores | Use `search` to resolve its ID, then `get_matches` with `timeframe=finished` and `limit=5`. |
+| Compare xG or lineups | Send the fixture IDs and desired `includes` to `get_fixture_details` in batches of up to ten. |
+| Diagnose an API query | Read `sportmonks://reference` offline. Check `how_to_fix` on errors. |
+| Add Premier League live scores | Use `get_app_starter` with `mode=extend`, `interest=livescores` and `league_ids=[8]`. |
+
+Responses use compact JSON. The server validates choices before making requests and loads type and state dictionaries only when needed. Live scores are fetched on every request.
 
 ## Configuration
 
@@ -28,7 +23,7 @@ This server exposes focused Sportmonks Football API tools for search, player/tea
 | `SPORTMONKS_LOG_FILE` | No | `<os.tmpdir()>/sportmonks-football-mcp.log` | Absolute path for the local tool-call log. Set to `off`, `none`, or empty to disable file logging |
 | `SPORTMONKS_DEBUG_URLS` | No | `off` | Set to `1` to log request paths to stderr. Query strings and search terms are omitted. |
 
-Without a token you can list tools, read the local guides and check API queries offline. Calls that need football data fail locally until you set `SPORTMONKS_API_TOKEN` in your client's private environment and restart the server. The server sends its raw value in the `Authorization` header only to `api.sportmonks.com`. Never paste a token into chat.
+Without a token you can list tools, read the local guides, check API queries offline and generate app prompts using IDs you already know. Calls that need football data fail locally until you set `SPORTMONKS_API_TOKEN` in your client's private environment and restart the server. The server sends its raw value in the `Authorization` header only to `api.sportmonks.com`. Never paste a token into chat.
 
 Use one stdio process per user. Keep real credentials in private client settings or a secret manager. Keep them out of source control, shared workspace files, logs and screenshots.
 
@@ -500,6 +495,26 @@ Built-in limits / notes:
 - always the latest TOTW (by-round and all-leagues variants are not exposed; the `round` summary tells you which round the selection is from)
 - requires the Team of the Week add-on; coverage is round-based competitions only (no knockouts/playoffs), so a real league with no TOTW returns an empty `players` list with `returned 0` — a clear empty result, not an error (an unknown league id returns `not_found`)
 
+### `get_app_starter`
+
+Choose `create` (default) or `extend`. For a live scores app, choose leagues and optionally pin a team.
+
+```json
+{ "mode": "extend", "interest": "livescores", "league_ids": [8] }
+```
+
+| Interest | Required input |
+| --- | --- |
+| `schedules`, `historical`, `odds_predictions`, `xg` | `team_id` |
+| `livescores` | `league_ids` with 1 to 100 distinct IDs. Above 50, the prompt uses two requests and merges fixtures by ID. |
+| `statistics`, `standings` | `team_id` and `season_id` |
+
+Resolve names with `search` and seasons with `get_historic_seasons`. You can use known IDs offline.
+
+This tool generates prompts locally using the choices you supply. It makes no account or football requests and cannot verify plan access. If the result is `needs_input`, ask only for the missing fields and repeat your other choices on the next call.
+
+A `ready` response contains the choices and an app-building prompt. The coding assistant needs permission to write files. The MCP server never creates an app, issues a token or deploys anything. Generated apps should keep credentials on the backend.
+
 ## Resources
 
 Read resources with `resources/read`. Start with the small offline directory for a query check.
@@ -559,7 +574,13 @@ For HTTP 429 the server returns `rate_limit_error`. When available, `retry_after
 
 ## Example Prompts
 
-You don't need to know any Sportmonks ids — the server will look them up. Try any of these:
+For live data the assistant can resolve names to IDs. Try these questions with the local server.
+
+**Explore, discover, troubleshoot and build**
+- *What were Liverpool's last five results and what was their xG?*
+- *Which leagues named Premier League can you find? Show the countries before choosing one.*
+- *Why might xG be missing for this fixture? Check the API include first.*
+- *Add Premier League live scores to my app. Ask before editing files.*
 
 **Finding things**
 - *Search for "Barcelona" — is it a team, a league, or both?*

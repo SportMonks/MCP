@@ -178,10 +178,11 @@ describe("Tool Registry", () => {
     "get_match_facts",
     "get_commentaries",
     "get_totw",
+    "get_app_starter",
   ];
 
   it("registers the split player, team, and league tools without the old get_entity tool", () => {
-    expect(tools).toHaveLength(24);
+    expect(tools).toHaveLength(25);
     expect(tools.map((tool) => tool.name)).toEqual(expectedTools);
   });
 
@@ -214,6 +215,10 @@ describe("Tool Registry", () => {
     expect(toolMap.get("get_match_facts")?.inputSchema.required).toEqual(["fixture_id", "basis"]);
     expect(toolMap.get("get_commentaries")?.inputSchema.required).toEqual(["fixture_id"]);
     expect(toolMap.get("get_totw")?.inputSchema.required).toEqual(["league_id"]);
+    expect(Object.keys(toolMap.get("get_app_starter")!.inputSchema.properties)).toEqual([
+      "mode", "interest", "team_id", "league_ids", "season_id",
+    ]);
+    expect(toolMap.get("get_app_starter")?.inputSchema.required).toEqual([]);
 
     expect(toolMap.get("get_player")?.inputSchema.properties.id).toMatchObject({ type: "integer" });
     expect(toolMap.get("get_team")?.inputSchema.properties.id).toMatchObject({ type: "integer" });

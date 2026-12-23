@@ -62,7 +62,7 @@ Get-Content -Wait $env:TEMP\sportmonks-football-mcp.log | Where-Object { $_ -mat
 
 Validate the request count alongside the duration. A known team's five finished results on one page normally need just one fixture request. No type lookup is needed when labels are already present. An empty collection may need an entity existence check. A missing type or state label can trigger the first dictionary read.
 
-Each API request has a 20-second timeout. A tool call may make more than one request.
+Each API request has a 20-second timeout. A tool call may make more than one request. The offline reference and `get_app_starter` need no network connection.
 
 ### "A tool keeps failing"
 
@@ -110,6 +110,7 @@ When `error_kind` is `upstream_error` or `not_found`, use this to know which Spo
 | `get_rivals` | `/football/rivals/teams/{team_id}?include=rival` (the `rival` include nests the rival team so names/short_codes resolve; the `team` include would nest the queried team itself, not the rival). Coverage is partial — a real team with no rival data returns an empty list; on empty, `/football/teams/{team_id}` probes existence so unknown team ids return `not_found` |
 | `get_commentaries` | `/football/commentaries/fixtures/{fixture_id}` — all lines returned in one response (the endpoint ignores page/per_page), then filtered MCP-side to `is_important` (goals + cards) and sorted by `order`. On zero commentary, `/football/fixtures/{fixture_id}` distinguishes no-coverage (empty list) from an unknown fixture (`not_found`) — the commentary endpoint returns 200 + `data:[]` for unknown ids |
 | `get_totw` | `/football/team-of-the-week/leagues/{league_id}/latest?include=player;team;round` — 11 rows returned unordered, sorted MCP-side by `formation_position`; formation/round (repeated per row) lifted to the top level; `position` resolved from the player's `position_id` via the types cache (24 GK / 25 Def / 26 Mid / 27 Attacker). Requires the Team of the Week add-on; on empty, `/football/leagues/{league_id}` probes existence — a real uncovered/round-less league returns an empty result, an unknown league id returns `not_found` |
+| `get_app_starter` | Returns an app-building prompt or asks for missing choices. No API requests. |
 
 Type and state dictionaries load independently on demand from `/core/types` and `/football/states`. Concurrent callers share the relevant request. A later call can retry a failed load. The server reads current scores on each call.
 
