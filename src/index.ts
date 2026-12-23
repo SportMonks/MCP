@@ -1235,8 +1235,6 @@ async function fetchEntity(id: number, type: EntityType) {
 
       // Walk candidates club-first; if the candidate's type isn't visible in
       // the relation, fetch /teams/{id} and check there. Skip national teams.
-      // In the common case (player on club + national team) this is one team
-      // fetch, same as before.
       let currentTeam: unknown = null;
       let currentTeamId: number | null = null;
       for (const candidate of candidates) {
@@ -1249,6 +1247,11 @@ async function fetchEntity(id: number, type: EntityType) {
         const nestedType = (getString(candidate, ["team", "type"]) ?? "").toLowerCase();
         if (nestedType === "national" || nestedType === "national_team") continue;
 
+        if (nestedType === "domestic" && getNumber(candidate.team, ["id"]) === candidateId && getPreferredName(candidate.team)) {
+          currentTeam = candidate.team;
+          currentTeamId = candidateId;
+          break;
+        }
         const teamPayload = await apiRequest(`/teams/${candidateId}`);
         const team = getSingleResponseItem(teamPayload, "Current team");
         const fetchedType = (getString(team, ["type"]) ?? "").toLowerCase();

@@ -87,7 +87,7 @@ When `error_kind` is `upstream_error` or `not_found`, use this to know which Spo
 | Tool | Endpoint(s) |
 | --- | --- |
 | `search` | `/football/players/search/{q}`, `/football/teams/search/{q}`, `/football/leagues/search/{q}`, `/football/coaches/search/{q}`, `/football/referees/search/{q}`, `/football/venues/search/{q}` (whichever the `type` selects; all six for `type=all`) |
-| `get_player` | `/football/players/{id}?include=position;nationality;teams.team` + `/football/teams/{team_id}` |
+| `get_player` | `/football/players/{id}?include=position;nationality;teams.team`. A complete domestic club relation saves a team lookup. When needed, `/football/teams/{team_id}` resolves a candidate. |
 | `get_team` | `/football/teams/{id}?include=venue;country;coaches.coach` (the active coach relation supplies the `coach` field) |
 | `get_league` | `/football/leagues/{id}?include=country;currentseason` |
 | `get_coach` | `/football/coaches/{id}?include=nationality;teams.team` (the active team relation supplies `current_team`) |

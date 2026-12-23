@@ -33,6 +33,15 @@ describe("focused lookups", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("uses a complete domestic relation without another team lookup", async () => {
+    reply({ id: 3, name: "Player", teams: [
+      { team_id: 2, team: { id: 2, type: "national", name: "National" } },
+      { team_id: 14, team: { id: 14, type: "domestic", name: "Club" } },
+    ] });
+    expect((await call("get_player", { id: 3 })).current_team).toEqual({ id: 14, name: "Club" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("retrieves a missing position name from types only, retries after a failure, and reuses it", async () => {
     const row = { player: { id: 8, position_id: 24 } };
     reply([row]);
