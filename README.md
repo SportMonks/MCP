@@ -445,11 +445,11 @@ Get pre-calculated Match Facts (structured match insights) for a fixture.
 
 Inputs:
 - `fixture_id` (required)
-- `basis` (required): `h2h` (the head-to-head matchup between the two teams) or `team` (each team's recent form) — request them separately, not together
+- `basis` is required. Choose `h2h` for the head-to-head matchup, `team` for recent form or `both` for both views from one set of pages.
 - `category` (optional): one or more of `statistics`, `streaks`, `players`, `coaches`, `statistic_comparisons`
 
 Output:
-- `{ data, meta }` envelope; each fact has `type_id`, `category`, `participant`, `natural_language` (the sentence), and `data` (the raw object). Both the sentence and the raw data are always returned
+- `h2h` and `team` each return `{ data, meta }`. With `both` the response is `{ h2h, team }` with one envelope per view. Each fact gives `type_id`, `category`, `participant`, `natural_language` and `data`.
 - `meta` is `{ returned, cap, possibly_more, basis, category, scope }`, echoing the applied filters (`category` is `null` when no category filter is applied; `scope` reports which scope was served)
 
 Fixed filters (always applied):
@@ -458,7 +458,7 @@ Fixed filters (always applied):
 
 Built-in limits / notes:
 - the raw dataset is 400-800 facts per fixture across many pages; after filtering a rich fixture yields ~85-90 facts per basis. Capped at 100 (`possibly_more` flags truncation)
-- `statistic_comparisons` exists only for `basis='team'`; requesting it with `basis='h2h'` returns a clear validation error
+- `statistic_comparisons` appears only in the team view. With `basis=h2h` alone it returns a validation error.
 - requires the Match Facts add-on; coverage varies by league, so a fixture with no facts returns an empty list (an unknown fixture id returns `not_found`)
 
 ### `get_commentaries`

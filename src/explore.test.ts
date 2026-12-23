@@ -68,6 +68,20 @@ describe("focused lookups", () => {
   });
 });
 
+it("walks all Match Facts pages once per request with independent scopes and no cross-call reuse", async () => {
+  for (const token of ["account-a", "account-b"]) {
+    vi.stubEnv("SPORTMONKS_API_TOKEN", token);
+    reply([{ basis: "h2h", scope: "all_matches", natural_language: "Cup" }], true);
+    reply([{ basis: "team", scope: "league_matches", natural_language: "Team" }]);
+    const r = await call("get_match_facts", { fixture_id: 5, basis: "both" });
+    expect(r.h2h).toMatchObject({ meta: { returned: 1, scope: "all_matches" }, data: [{ natural_language: "Cup" }] });
+    expect(r.team).toMatchObject({ meta: { returned: 1, scope: "league_matches" }, data: [{ natural_language: "Team" }] });
+  }
+  expect(fetchMock).toHaveBeenCalledTimes(4);
+  expect(fetchMock.mock.calls.map(([, opts]) => new Headers(opts?.headers).get("Authorization")))
+    .toEqual(["account-a", "account-a", "account-b", "account-b"]);
+});
+
 it("matches accents like the API for ranking and ambiguity", async () => {
   const similar = Array.from({ length: 28 }, (_, i) => ({ id: i + 100, name: "A Sao Paulo " + i }));
   reply([...similar, { id: 1, name: "São Paulo" }]);

@@ -3026,7 +3026,7 @@ function mapMatchFact(record: unknown) {
 
 async function fetchMatchFacts(
   fixtureId: number,
-  basis: MatchFactBasis,
+  basis: MatchFactBasis | "both",
   categories: MatchFactCategory[],
 ) {
   // statistic_comparisons facts only exist for basis=team (verified live: all
@@ -3038,18 +3038,6 @@ async function fetchMatchFacts(
       "Call the tool again with basis='team', or drop 'statistic_comparisons' from category.",
     );
   }
-
-  const categoryFilter = categories.length > 0 ? new Set<string>(categories) : null;
-  let appliedScope = "league_matches";
-
-  const buildMeta = (returned: number, possiblyMore: boolean): ListMeta => ({
-    returned,
-    cap: MAX_MATCH_FACTS_RESULTS,
-    possibly_more: possiblyMore,
-    basis,
-    category: categoryFilter ? [...categories] : null,
-    scope: appliedScope,
-  });
 
   // The endpoint offers no basis/scope/category filter (only matchFactTypes),
   // so fetch every page and filter MCP-side.
@@ -3067,6 +3055,24 @@ async function fetchMatchFacts(
     }
     throw error;
   }
+
+  if (!allFacts.length) await assertFixtureExists(fixtureId);
+  const view = (key: MatchFactBasis) => matchFactView(allFacts, key, categories);
+  return basis === "both" ? { h2h: view("h2h"), team: view("team") } : view(basis);
+}
+
+function matchFactView(allFacts: JsonRecord[], basis: MatchFactBasis, categories: MatchFactCategory[]) {
+  const categoryFilter = categories.length > 0 ? new Set<string>(categories) : null;
+  let appliedScope = "league_matches";
+
+  const buildMeta = (returned: number, possiblyMore: boolean): ListMeta => ({
+    returned,
+    cap: MAX_MATCH_FACTS_RESULTS,
+    possibly_more: possiblyMore,
+    basis,
+    category: categoryFilter ? [...categories] : null,
+    scope: appliedScope,
+  });
 
   // Fixed filters: non-null natural_language, requested basis, optional
   // category — scoped to league_matches when available. On cup/international
@@ -3096,24 +3102,8 @@ async function fetchMatchFacts(
   }
   const filtered = factsInScope(appliedScope, true);
 
-  if (allFacts.length === 0) {
-    // No facts at all — distinguish an unknown fixture from one with no Match
-    // Facts coverage (availability varies by league).
-    await assertFixtureExists(fixtureId);
-    return { data: [], meta: buildMeta(0, false) };
-  }
-
   const data = filtered.slice(0, MAX_MATCH_FACTS_RESULTS).map(mapMatchFact);
   return { data, meta: buildMeta(data.length, filtered.length > MAX_MATCH_FACTS_RESULTS) };
-}
-
-async function getMatchFacts(
-  fixtureId: number,
-  basis: MatchFactBasis,
-  categories: MatchFactCategory[],
-) {
-  const { data, meta } = await fetchMatchFacts(fixtureId, basis, categories);
-  return jsonResponse(listResponse(data, meta));
 }
 
 function formatCommentaryMinute(minute: number | null, extraMinute: number | null) {
@@ -3901,8 +3891,7 @@ const tools: ToolDefinition[] = [
   },
   {
     name: "get_match_facts",
-    description:
-      "Gets pre-calculated Match Facts (structured match insights) for a fixture. basis is required: 'h2h' (the head-to-head matchup between the two teams) or 'team' (each team's recent form) — request them separately, not together. Optionally filter by category (one or more of statistics, streaks, players, coaches, statistic_comparisons). The raw dataset is 400-800 facts; this tool returns facts with a non-null natural_language sentence, league_matches-scoped when the fixture has any league-scoped sentenced facts for the basis, otherwise falling back to all_matches (typically cup/international fixtures, e.g. the World Cup) — meta.scope reports which was served (all_matches sentences aggregate across competitions). Each fact includes both the sentence and its raw data object. Capped at 100. Note: 'statistic_comparisons' exists only for basis='team'. Requires the Match Facts add-on; availability varies by league.",
+    description: "Match Facts add-on. Use both for head-to-head and team facts in one page walk. Up to 100 per view. Check meta.scope for cross-competition results.",
     inputSchema: {
       type: "object",
       properties: {
@@ -3912,8 +3901,8 @@ const tools: ToolDefinition[] = [
         },
         basis: {
           type: "string",
-          enum: ["h2h", "team"],
-          description: "'h2h' for the head-to-head matchup, or 'team' for each team's recent form. Required.",
+          enum: ["h2h", "team", "both"],
+          description: "Use both when comparing recent form and head-to-head.",
         },
         category: {
           type: "array",
@@ -3922,16 +3911,16 @@ const tools: ToolDefinition[] = [
             enum: ["statistics", "streaks", "players", "coaches", "statistic_comparisons"],
           },
           description:
-            "Optional category filter (one or more). 'statistic_comparisons' is only valid with basis='team'.",
+            "Optional category filter (one or more). Statistic comparisons only appear in the team view.",
         },
       },
       required: ["fixture_id", "basis"],
     },
     async handler(args) {
       const fixtureId = requirePositiveInteger(args.fixture_id, "fixture_id");
-      const basis = requireEnumValue(args.basis, "basis", ["h2h", "team"]);
+      const basis = requireEnumValue(args.basis, "basis", ["h2h", "team", "both"]);
       const categories = requireEnumArray(args.category, "category", MATCH_FACT_CATEGORIES);
-      return getMatchFacts(fixtureId, basis, categories);
+      return jsonResponse(await fetchMatchFacts(fixtureId, basis, categories));
     },
   },
   {
@@ -3990,6 +3979,8 @@ Explore
   pages. Check the country or ask for an ID when names are ambiguous. The cap is 25.
 - Prediction probabilities use a 0 to 100 scale. value_bets includes only flagged bets
   and can be empty. Bet codes 1, X and 2 mean home win, draw and away win.
+- get_match_facts with basis=both returns h2h and team views from the same pages.
+  Each view has up to 100 entries. Check meta.scope before comparing competitions.
 
 Discover and troubleshoot
 

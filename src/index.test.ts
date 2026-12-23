@@ -286,7 +286,7 @@ describe("Tool Registry", () => {
       enum: ["prematch", "postmatch", "both"],
     });
     expect(toolMap.get("get_match_facts")?.inputSchema.properties.basis).toMatchObject({
-      enum: ["h2h", "team"],
+      enum: ["h2h", "team", "both"],
     });
     expect(toolMap.get("get_match_facts")?.inputSchema.properties.category).toMatchObject({
       items: { enum: ["statistics", "streaks", "players", "coaches", "statistic_comparisons"] },
