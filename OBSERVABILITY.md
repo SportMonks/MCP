@@ -134,7 +134,7 @@ Then send a `tools/call` from your MCP client and inspect `mcp-debug.log`.
 
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
-| `SPORTMONKS_API_TOKEN` | Yes | — | Sportmonks API token |
+| `SPORTMONKS_API_TOKEN` | Only for football data | Unset | Football API token sent in the Authorization header |
 | `SPORTMONKS_LOG_FILE` | No | `<os.tmpdir()>/sportmonks-football-mcp.log` | Absolute path for the local log file. Set to `off`, `none`, or empty to disable file logging |
 | `SPORTMONKS_DEBUG_URLS` | No | `off` | Set to `1` for request paths on stderr. These can contain IDs. Query strings and search terms are omitted. |
 

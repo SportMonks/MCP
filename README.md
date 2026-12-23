@@ -24,9 +24,11 @@ This server exposes focused Sportmonks Football API tools for search, player/tea
 
 | Variable | Required | Default | Description |
 | --- | --- | --- | --- |
-| `SPORTMONKS_API_TOKEN` | Yes | — | Your Sportmonks API token from MySportmonks |
+| `SPORTMONKS_API_TOKEN` | For football data | Unset | Football API token from MySportmonks |
 | `SPORTMONKS_LOG_FILE` | No | `<os.tmpdir()>/sportmonks-football-mcp.log` | Absolute path for the local tool-call log. Set to `off`, `none`, or empty to disable file logging |
 | `SPORTMONKS_DEBUG_URLS` | No | `off` | Set to `1` to log request paths to stderr. Query strings and search terms are omitted. |
+
+Without a token you can list tools and read the local guides. Calls that need football data fail locally until you set `SPORTMONKS_API_TOKEN` in your client's private environment and restart the server. The server sends its raw value in the `Authorization` header only to `api.sportmonks.com`. Never paste a token into chat.
 
 Use one stdio process per user. Keep real credentials in private client settings or a secret manager. Keep them out of source control, shared workspace files, logs and screenshots.
 
@@ -36,9 +38,11 @@ The server supports Node.js 18 and newer. Use a current Node.js LTS release. The
 
 ### Claude Code CLI
 
+To use live data, load the token into your private environment first. Keep the resulting MCP configuration private. For offline use from source, launch `node` with the absolute path to the built `dist/index.js`.
+
 ```bash
 claude mcp add sportmonks-football \
-  --env SPORTMONKS_API_TOKEN="your-token" \
+  --env SPORTMONKS_API_TOKEN="$SPORTMONKS_API_TOKEN" \
   -- npx -y @sportmonks/football-mcp-server
 ```
 
@@ -92,7 +96,7 @@ claude mcp add sportmonks-football \
 
 ### Install from source
 
-For contributing or running against unreleased changes:
+Build the local checkout. You can omit `SPORTMONKS_API_TOKEN` for offline use.
 
 ```bash
 npm ci --ignore-scripts
