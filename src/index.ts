@@ -4026,6 +4026,11 @@ function catalogueValue(key: string, value: unknown): unknown {
   return Object.fromEntries(Object.keys(value).sort().map(k => [k, value[k]]));
 }
 
+function catalogueFingerprint(paths: unknown, components: unknown) {
+  const catalogue = JSON.stringify([paths, components], catalogueValue);
+  return createHash("sha256").update(catalogue).digest("hex");
+}
+
 function hasFootballContract(document: unknown): boolean {
   const version = getString(document, ["openapi"]);
   const source = readPath(document, ["info", "x-provenance"]);
@@ -4040,8 +4045,7 @@ function hasFootballContract(document: unknown): boolean {
   const pathCount = Object.keys(paths).length;
   if (source.probe_count > pathCount) return false;
 
-  const catalogue = JSON.stringify([paths, components], catalogueValue);
-  const fingerprint = createHash("sha256").update(catalogue).digest("hex");
+  const fingerprint = catalogueFingerprint(paths, components);
   // Only the pinned rollback predates full coverage of the documented paths.
   const approved = fingerprint === CURRENT_CATALOGUE &&
     source.probe_count === pathCount && !("restricted" in source) &&
@@ -4493,8 +4497,10 @@ export {
   MAX_SEARCH_RESULTS,
   MAX_TRANSFER_RESULTS,
   apiRequest,
+  catalogueFingerprint,
   errorResponse,
   getPrompt,
+  hasFootballContract,
   initializeReferenceData,
   jsonResponse,
   main,
