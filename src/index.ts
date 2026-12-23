@@ -16,6 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { CURRENT_CATALOGUE, PREVIOUS_CATALOGUE } from "./openapi-operations.js";
+import { jsonResponse, secondsHeader, SportmonksToolError, type ToolDefinition, type ToolResponse } from "./tool.js";
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -281,31 +282,7 @@ type MatchFactCategory =
   | "players"
   | "coaches"
   | "statistic_comparisons";
-type ToolErrorKind =
-  | "authentication_error"
-  | "not_found"
-  | "rate_limit_error"
-  | "tool_error"
-  | "upstream_error"
-  | "validation_error";
-
 type JsonRecord = Record<string, unknown>;
-
-type ToolResponse = {
-  content: Array<{ type: "text"; text: string }>;
-  isError?: boolean;
-};
-
-interface ToolDefinition {
-  name: string;
-  description: string;
-  inputSchema: {
-    type: "object";
-    properties: Record<string, unknown>;
-    required: string[];
-  };
-  handler(args: Record<string, unknown>): Promise<ToolResponse>;
-}
 
 interface ResourceDefinition {
   uri: string;
@@ -332,25 +309,6 @@ interface StateLookup {
   shortName: string | null;
   developerName: string | null;
   name: string | null;
-}
-
-interface RateLimitInfo {
-  retry_after_seconds?: number;
-  reset_at?: number;
-  reason?: "BUFFER_SUSPENDED";
-}
-
-class SportmonksToolError extends Error {
-  constructor(
-    public kind: ToolErrorKind,
-    message: string,
-    public howToFix: string,
-    public apiCode?: number,
-    public rateLimit?: RateLimitInfo,
-  ) {
-    super(message);
-    this.name = "SportmonksToolError";
-  }
 }
 
 const typeLookupById = new Map<number, TypeLookup>();
@@ -824,13 +782,6 @@ async function apiRequest(
   }
 }
 
-function secondsHeader(headers: Headers, name: string) {
-  const value = headers.get(name);
-  if (!value || !/^\d{1,16}$/.test(value)) return undefined;
-  const seconds = Number(value);
-  return Number.isSafeInteger(seconds) ? seconds : undefined;
-}
-
 async function apiError(response: Response) {
   // Error text and links can contain private account data. Only forward typed fields.
   const body: unknown = await response.json().catch(() => null);
@@ -1109,12 +1060,6 @@ function buildListMeta(
 
 function listResponse<T>(data: T[], meta: ListMeta): { data: T[]; meta: ListMeta } {
   return { data, meta };
-}
-
-function jsonResponse(data: unknown): ToolResponse {
-  return {
-    content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
-  };
 }
 
 function textResponse(text: string): ToolResponse {
