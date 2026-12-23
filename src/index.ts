@@ -359,7 +359,7 @@ function fixtureHasStarted(fixture: unknown) {
     getString(fixture, ["state", "state"]) ??
     ""
   ).toUpperCase();
-  const explicitlyNotStartedStates = new Set(["NS", "NOT_STARTED", "TBD"]);
+  const explicitlyNotStartedStates = new Set(["NS", "NOT_STARTED", "TBD", "TBA"]);
 
   if (explicitlyNotStartedStates.has(stateCode)) {
     return false;
@@ -774,14 +774,11 @@ function errorResponse(error: unknown): ToolResponse {
 function getHomeAndAwayParticipants(fixture: unknown) {
   const participants = toRecordArray(readPath(fixture, ["participants"]));
 
-  const homeParticipant =
-    participants.find((participant) => getString(participant, ["meta", "location"]) === "home") ??
-    participants[0] ??
-    null;
-  const awayParticipant =
-    participants.find((participant) => getString(participant, ["meta", "location"]) === "away") ??
-    participants.find((participant) => participant !== homeParticipant) ??
-    null;
+  const location = (row: JsonRecord) => getString(row, ["meta", "location"]);
+  const unassigned = participants.filter(row => !location(row));
+  // An away-only response must never be shown as the same team on both sides.
+  const homeParticipant = participants.find(row => location(row) === "home") ?? unassigned.shift() ?? null;
+  const awayParticipant = participants.find(row => location(row) === "away") ?? unassigned.shift() ?? null;
 
   return {
     home: homeParticipant,
@@ -809,7 +806,7 @@ function getStateName(fixture: unknown) {
   );
 }
 
-function getFixtureGoalsForParticipant(fixture: unknown, participant: unknown) {
+function getFixtureGoalsForParticipant(fixture: unknown, participant: unknown, currentOnly = false) {
   const participantId = getNumber(participant, ["id"]);
   if (participantId === null) {
     return null;
@@ -819,14 +816,14 @@ function getFixtureGoalsForParticipant(fixture: unknown, participant: unknown) {
     (score) => getNumber(score, ["participant_id"]) === participantId,
   );
 
-  const preferredDescriptions = ["CURRENT", "FT", "FULL_TIME", "FINAL", "2ND_HALF", "NORMAL_TIME"];
+  const preferredDescriptions = currentOnly ? ["CURRENT"] : ["CURRENT", "FT", "FULL_TIME", "FINAL", "2ND_HALF", "NORMAL_TIME"];
   const chosenScore =
     preferredDescriptions
       .map((description) =>
         scores.find((score) => (getString(score, ["description"]) ?? "").toUpperCase() === description),
       )
       .find((score) => score !== undefined) ??
-    scores[scores.length - 1];
+    (currentOnly ? undefined : scores[scores.length - 1]);
 
   return (
     getNumber(chosenScore, ["score", "goals"]) ??
@@ -923,7 +920,17 @@ function resolveTopscorerTypeId(type: TopscorerType) {
   return fallbackMap[type];
 }
 
+function isAwaitingScore(fixture: unknown): boolean {
+  const id = getNumber(fixture, ["state_id"]) ?? getNumber(fixture, ["state", "id"]);
+  // The short label PEN can mean a penalty shootout (9) or pending (26).
+  if (id !== null) return [1, 10, 12, 13, 16, 26].includes(id);
+  const code = getString(fixture, ["state", "developer_name"]) ??
+    getString(fixture, ["state", "state"]) ?? getStateName(fixture);
+  return ["NS", "NOT_STARTED", "TBD", "TBA", "POSTPONED", "CANCELLED", "DELAYED", "PENDING"].includes(code?.toUpperCase() ?? "");
+}
+
 function getFixtureScoreSummary(fixture: unknown) {
+  if (isAwaitingScore(fixture)) return { home: null, away: null };
   const { home, away } = getHomeAndAwayParticipants(fixture);
 
   return {
@@ -987,13 +994,21 @@ function mapSearchResult(record: unknown, entityType: Exclude<SearchEntityType, 
 
 function mapMatch(record: unknown) {
   const { home, away } = getHomeAndAwayParticipants(record);
-
+  const state = getStateName(record);
+  const pending = isAwaitingScore(record);
   return {
     id: getNumber(record, ["id"]),
     home_team: getPreferredName(home),
     away_team: getPreferredName(away),
+    home_team_id: getNumber(home, ["id"]),
+    away_team_id: getNumber(away, ["id"]),
     starting_at: getString(record, ["starting_at"]),
-    state: getStateName(record),
+    state,
+    state_id: getNumber(record, ["state_id"]) ?? getNumber(record, ["state", "id"]),
+    scores: {
+      home: pending ? null : getFixtureGoalsForParticipant(record, home, true),
+      away: pending ? null : getFixtureGoalsForParticipant(record, away, true),
+    },
     league: getLeagueSummary(record),
   };
 }
@@ -1449,7 +1464,7 @@ async function fetchMatches(id: number, type: MatchEntityType, timeframe: MatchT
 
   if (timeframe === "live") {
     const params: Record<string, ParamValue> = {
-      include: "participants;league",
+      include: "participants;league;scores;state",
     };
 
     if (type === "league") {
@@ -1491,7 +1506,7 @@ async function fetchMatches(id: number, type: MatchEntityType, timeframe: MatchT
       : `/fixtures/between/${startDate}/${endDate}`;
 
   const params: Record<string, ParamValue> = {
-    include: "participants;league",
+    include: "participants;league;scores;state",
     per_page: MAX_MATCH_RESULTS,
   };
 

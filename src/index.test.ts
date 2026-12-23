@@ -1326,6 +1326,8 @@ describe("Tool Handlers", () => {
         id: 1001,
         home_team: "Arsenal",
         away_team: "Chelsea",
+        home_team_id: 14, away_team_id: 65, state_id: 1,
+        scores: { home: null, away: null },
         starting_at: "2026-04-10 19:00:00",
         state: "NS",
         league: { id: 8, name: "Premier League" },
@@ -1337,7 +1339,7 @@ describe("Tool Handlers", () => {
     const calledUrl = new URL(fetchMock.mock.calls[1][0]);
 
     expect(calledUrl.pathname).toBe("/v3/football/fixtures/between/2026-04-08/2026-04-22/14");
-    expect(calledUrl.searchParams.get("include")).toBe("participants;league");
+    expect(calledUrl.searchParams.get("include")).toBe("participants;league;scores;state");
     expect(calledUrl.searchParams.get("per_page")).toBe(String(MAX_MATCH_RESULTS));
     expect(calledUrl.searchParams.get("order")).toBeNull();
   });
@@ -1375,6 +1377,8 @@ describe("Tool Handlers", () => {
         id: 2001,
         home_team: "Celtic",
         away_team: "Rangers",
+        home_team_id: 53, away_team_id: 62, state_id: 2,
+        scores: { home: null, away: null },
         starting_at: "2026-04-08 16:00:00",
         state: "LIVE",
         league: { id: 501, name: "Premiership" },
@@ -1387,7 +1391,7 @@ describe("Tool Handlers", () => {
 
     expect(calledUrl.pathname).toBe("/v3/football/livescores/inplay");
     expect(calledUrl.searchParams.get("filters")).toBe("fixtureLeagues:501");
-    expect(calledUrl.searchParams.get("include")).toBe("participants;league");
+    expect(calledUrl.searchParams.get("include")).toBe("participants;league;scores;state");
   });
 
   it("get_match_preview uses fixture by id plus head-to-head and returns result_info", async () => {

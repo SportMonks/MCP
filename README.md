@@ -222,7 +222,7 @@ Inputs:
 - `timeframe` (optional): `live`, `historic`, `upcoming` (default)
 
 Output:
-- `{ data, meta }` envelope; each match contains `id`, `home_team`, `away_team`, `starting_at`, `state`, and `league`
+Each row keeps `id`, `home_team`, `away_team`, `starting_at`, `state` and `league`. It adds `home_team_id`, `away_team_id`, `state_id` and `scores` with `home` and `away`. Zero is a score. A missing current score or unplayed match gives null. Use the state ID to distinguish pending games from penalties.
 - For `upcoming` and `historic` timeframes, `meta.date_window` reports the `{ start, end }` range queried
 
 Built-in limits:
