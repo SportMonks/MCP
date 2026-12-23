@@ -1090,7 +1090,9 @@ function getStandingStat(details: JsonRecord[], typeIds: number[], typeCodes: st
   return null;
 }
 
-function mapStanding(record: unknown) {
+type StandingInclude = "form" | "rule";
+
+function mapStanding(record: unknown, includes: StandingInclude[] = []) {
   const participant = toRecordArray(readPath(record, ["participant"]))[0] ?? null;
   const details = toRecordArray(readPath(record, ["details"]));
   const goalsFor = getStandingStat(details, [133], ["overall-goals-for"]);
@@ -1102,6 +1104,16 @@ function mapStanding(record: unknown) {
   // group is present for group-stage competitions (World Cup, CL league phase,
   // MLS conferences); null for ordinary single-table leagues. round is the
   // matchday the standing reflects (name is the round number, e.g. "18").
+  const form = toRecordArray(readPath(record, ["form"]))
+    .sort((a, b) => (getNumber(a, ["sort_order"]) ?? Infinity) - (getNumber(b, ["sort_order"]) ?? Infinity))
+    .map(entry => ({
+      result: getString(entry, ["form"]),
+      fixture_id: getNumber(entry, ["fixture_id"]),
+      sort_order: getNumber(entry, ["sort_order"]),
+    })).filter(entry => entry.result !== null).slice(-5);
+  const rule = readPath(record, ["rule"]);
+  const stage = readPath(record, ["stage"]);
+  const stageId = getNumber(stage, ["id"]) ?? getNumber(record, ["stage_id"]);
   const group = readPath(record, ["group"]);
   const groupId = getNumber(group, ["id"]) ?? getNumber(record, ["group_id"]);
   const round = readPath(record, ["round"]);
@@ -1109,10 +1121,19 @@ function mapStanding(record: unknown) {
 
   return {
     position: getNumber(record, ["position"]),
+    ...(includes.includes("form") && { form }),
+    ...(includes.includes("rule") && {
+      rule: isRecord(rule) ? {
+        id: getNumber(rule, ["id"]),
+        type_id: getNumber(rule, ["type_id"]),
+        name: getString(rule, ["type", "name"]),
+      } : null,
+    }),
     team: {
       id: getNumber(participant, ["id"]) ?? getNumber(record, ["participant_id"]),
       name: getPreferredName(participant),
     },
+    ...(stageId !== null && { stage: { id: stageId, name: getPreferredName(stage) } }),
     group: groupId !== null ? { id: groupId, name: getPreferredName(group) } : null,
     round: roundId !== null ? { id: roundId, name: getPreferredName(round) } : null,
     played: getStandingStat(details, [129], ["overall-matches-played"]),
@@ -1129,9 +1150,13 @@ function sortStandings(rows: ReturnType<typeof mapStanding>[]) {
   // at 1), so order by group name then position to read coherently. Ordinary
   // leagues have no group (all "") and fall through to pure position order.
   return [...rows].sort((left, right) => {
+    const stageOrder = (left.stage?.id ?? 0) - (right.stage?.id ?? 0);
+    if (stageOrder) return stageOrder;
     const leftGroup = left.group?.name ?? "";
     const rightGroup = right.group?.name ?? "";
     if (leftGroup !== rightGroup) return leftGroup.localeCompare(rightGroup);
+    const groupOrder = (left.group?.id ?? 0) - (right.group?.id ?? 0);
+    if (groupOrder) return groupOrder;
     return (left.position ?? Number.MAX_SAFE_INTEGER) - (right.position ?? Number.MAX_SAFE_INTEGER);
   });
 }
@@ -1988,64 +2013,53 @@ function isUsableStandingRow(row: ReturnType<typeof mapStanding>): boolean {
   return row.team.id !== null || row.team.name !== null || row.position !== null;
 }
 
-async function fetchStandings(leagueId: number) {
-  await getEntityReference(leagueId, "league");
+async function fetchStandings(
+  leagueId: number, seasonId?: number, includes: StandingInclude[] = [], knownSeason?: number | null,
+) {
+  const include = ["participant", "details", "group", "round", "stage",
+    ...includes.map(key => key === "rule" ? "rule.type" : key)].join(";");
 
-  // Step 1: try live standings. Fall back on an empty/placeholder list or a
-  // missing resource. Include errors also use HTTP 404 and must propagate.
-  let liveRows: ReturnType<typeof mapStanding>[] = [];
-  let liveUpstreamHasMore: boolean | null = null;
-  try {
-    const livePayload = await apiRequest(`/standings/live/leagues/${leagueId}`, {
-      include: "participant;details;group;round",
-    });
-    liveRows = sortStandings(getResponseItems(livePayload).map(mapStanding).filter(isUsableStandingRow));
-    liveUpstreamHasMore = getBoolean(livePayload, ["pagination", "has_more"]);
-  } catch (error) {
-    if (!(error instanceof SportmonksToolError) || error.kind !== "not_found") {
-      throw error;
+  async function table(endpoint: string, season?: number) {
+    const payload = await apiRequest(endpoint, { include });
+    const records = getResponseItems(payload);
+    if (seasonId !== undefined) {
+      // The season route is not scoped by league. Verify the pair, even on an empty table.
+      if (records.some(row => getNumber(row, ["league_id"]) !== null && getNumber(row, ["league_id"]) !== leagueId ||
+          getNumber(row, ["season_id"]) !== null && getNumber(row, ["season_id"]) !== seasonId)) {
+        throw seasonMismatch();
+      }
+      if (!records.some(row => getNumber(row, ["league_id"]) === leagueId)) {
+        const requested = getRequiredEntity(await apiRequest("/seasons/" + seasonId), "Season");
+        if (getNumber(requested, ["league_id"]) !== leagueId) throw seasonMismatch();
+      }
+    }
+    const data = sortStandings(records.map(row => mapStanding(row, includes)).filter(isUsableStandingRow));
+    const meta = buildListMeta(data.length, null, getBoolean(payload, ["pagination", "has_more"]));
+    return { data, meta: seasonId ? { ...meta, season_id: season } : meta };
+  }
+  function seasonMismatch() {
+    return new SportmonksToolError("validation_error", "Season and league do not match.",
+      "Use get_historic_seasons with this league ID to select a season.");
+  }
+
+  if (!seasonId) {
+    try {
+      const live = await table("/standings/live/leagues/" + leagueId);
+      if (live.data.length) return live;
+    } catch (error) {
+      // 5001 and 5013 are include errors, even when the status is 404.
+      if (!(error instanceof SportmonksToolError) || error.kind !== "not_found") throw error;
     }
   }
 
-  if (liveRows.length > 0) {
-    return {
-      data: liveRows,
-      meta: buildListMeta(liveRows.length, null, liveUpstreamHasMore),
-    };
+  let selected = seasonId ?? knownSeason;
+  if (selected === undefined) {
+    const league = getRequiredEntity(await apiRequest("/leagues/" + leagueId, { include: "currentseason" }), "League");
+    selected = getNumber(league, ["currentseason", "id"]) ?? getNumber(league, ["current_season_id"]) ??
+      getNumber(league, ["currentSeason", "id"]);
   }
-
-  // Step 2: live returned nothing. Fall back to season-based standings using
-  // the league's current season.
-  const leaguePayload = await apiRequest(`/leagues/${leagueId}`, {
-    include: "currentseason",
-  });
-  const league = getSingleResponseItem(leaguePayload, "League");
-  const currentSeasonId =
-    getNumber(league, ["currentseason", "id"]) ??
-    getNumber(league, ["current_season_id"]) ??
-    getNumber(league, ["currentSeason", "id"]);
-
-  if (currentSeasonId === null) {
-    return {
-      data: [],
-      meta: buildListMeta(0, null, false),
-    };
-  }
-
-  const seasonPayload = await apiRequest(`/standings/seasons/${currentSeasonId}`, {
-    include: "participant;details;group;round",
-  });
-  const seasonRows = sortStandings(getResponseItems(seasonPayload).map(mapStanding).filter(isUsableStandingRow));
-  const upstreamHasMore = getBoolean(seasonPayload, ["pagination", "has_more"]);
-  return {
-    data: seasonRows,
-    meta: buildListMeta(seasonRows.length, null, upstreamHasMore),
-  };
-}
-
-async function getStandings(leagueId: number) {
-  const { data, meta } = await fetchStandings(leagueId);
-  return jsonResponse(listResponse(data, meta));
+  if (selected === null) return { data: [], meta: buildListMeta(0, null, false) };
+  return table("/standings/seasons/" + selected, selected);
 }
 
 async function fetchHistoricSeasons(leagueId: number) {
@@ -3502,21 +3516,21 @@ const tools: ToolDefinition[] = [
   },
   {
     name: "get_standings",
-    description:
-      "Get the standings table for a Sportmonks league id. Tries the live endpoint first; if no live standings are returned, falls back to season-based standings using the league's current season.",
+    description: "League table by stage and group. Defaults to live or current season. Include form for the latest five, oldest first, and rule for official labels.",
     inputSchema: {
       type: "object",
       properties: {
-        id: {
-          type: "integer",
-          description: "Sportmonks league id.",
-        },
+        id: { type: "integer", description: "League ID." },
+        season_id: { type: "integer", description: "Choose a season from get_historic_seasons." },
+        includes: { type: "array", items: { type: "string", enum: ["form", "rule"] } },
       },
       required: ["id"],
     },
     async handler(args) {
       const leagueId = requirePositiveInteger(args.id, "id");
-      return getStandings(leagueId);
+      const seasonId = requireOptionalPositiveInteger(args.season_id, "season_id");
+      const includes = requireEnumArray(args.includes, "includes", ["form", "rule"]);
+      return jsonResponse(await fetchStandings(leagueId, seasonId, includes));
     },
   },
   {
@@ -3961,6 +3975,9 @@ Explore
   object or fixture_ids for up to 10. Only batches return data and meta.missing_ids.
 - Prediction probabilities use a 0 to 100 scale. value_bets includes only flagged bets
   and can be empty. Bet codes 1, X and 2 mean home win, draw and away win.
+- Get season IDs with get_historic_seasons. Provide id and optional season_id to
+  get_standings. Compare teams within a stage and group. Request form for the latest five
+  in chronological order. Only label qualification or relegation from an official rule.
 - get_match_facts with basis=both returns h2h and team views from the same pages.
   Each view has up to 100 entries. Check meta.scope before comparing competitions.
 
@@ -4125,12 +4142,21 @@ interface PromptDefinition {
   }>;
 }
 
-function findStandingRow(
-  standings: ReturnType<typeof mapStanding>[],
-  teamId: number | null,
-) {
-  if (teamId === null) return null;
-  return standings.find((row) => row.team.id === teamId) ?? null;
+function formatStandings(rows: ReturnType<typeof mapStanding>[]) {
+  const lines: string[] = [];
+  let previous: string | undefined;
+  for (const row of rows) {
+    const key = [row.stage?.id, row.group?.id].join("/");
+    if (key !== previous) {
+      const stage = row.stage && (row.stage.name ?? "Stage " + row.stage.id);
+      const group = row.group && (row.group.name ?? "Group " + row.group.id);
+      const heading = [stage, group].filter(Boolean).join(" / ");
+      if (heading) lines.push(heading);
+      previous = key;
+    }
+    lines.push("  " + formatStandingRow(row));
+  }
+  return lines;
 }
 
 function formatStandingRow(row: ReturnType<typeof mapStanding>) {
@@ -4229,9 +4255,9 @@ const prompts: PromptDefinition[] = [
         if (typeof firstLeagueId === "number") {
           try {
             const { data: standings } = await fetchStandings(firstLeagueId);
-            const row = findStandingRow(standings, teamId);
-            if (row) {
-              lines.push("", `League Standing (${matches[0].league?.name}):`, `  ${formatStandingRow(row)}`);
+            const teamRows = standings.filter(row => row.team.id === teamId);
+            if (teamRows.length) {
+              lines.push("", "League Standing (" + matches[0].league?.name + ")", ...formatStandings(teamRows));
             }
           } catch {
             // standings unavailable — skip silently
@@ -4270,9 +4296,9 @@ const prompts: PromptDefinition[] = [
     async handler(args) {
       const leagueId = requirePositiveInteger(args.league_id, "league_id");
 
-      const [entity, standingsEnvelope, matchesEnvelope] = await Promise.all([
-        fetchEntity(leagueId, "league"),
-        fetchStandings(leagueId),
+      const entity = await fetchEntity(leagueId, "league");
+      const [standingsEnvelope, matchesEnvelope] = await Promise.all([
+        fetchStandings(leagueId, undefined, [], entity.current_season_id),
         fetchMatches({ id: leagueId, type: "league" }, true),
       ]);
       const standings = standingsEnvelope.data;
@@ -4287,9 +4313,7 @@ const prompts: PromptDefinition[] = [
 
       if (standings.length > 0) {
         lines.push("", "Standings:");
-        for (const row of standings) {
-          lines.push(`  ${formatStandingRow(row)}`);
-        }
+        lines.push(...formatStandings(standings));
       } else {
         lines.push("", "Standings: No standings available from Sportmonks for this league right now.");
       }

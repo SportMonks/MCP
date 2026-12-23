@@ -1274,8 +1274,8 @@ describe("Tool Handlers", () => {
   describe.each([
     { tool: "get_squad", source: "current", args: { team_id: 14 }, setup: [] },
     { tool: "get_squad", source: "historic", args: { team_id: 14, season_id: 2024 }, setup: [] },
-    { tool: "get_standings", source: "live", args: { id: 501 }, setup: [league] },
-    { tool: "get_standings", source: "season", args: { id: 501 }, setup: [league, { data: [] }, league] },
+    { tool: "get_standings", source: "live", args: { id: 501 }, setup: [] },
+    { tool: "get_standings", source: "season", args: { id: 501 }, setup: [{ data: [] }, league] },
   ])("$tool ($source)", ({ tool, args, setup }) => {
     it.each([
       { count: 50, hasMore: undefined },
@@ -1686,9 +1686,6 @@ describe("Tool Handlers", () => {
   it("get_standings uses live league standings and maps detail types through startup type data", async () => {
     globalThis.fetch = mockFetchJson(
       {
-        data: { id: 501, name: "Premiership" },
-      },
-      {
         data: [
           {
             position: 1,
@@ -1727,17 +1724,16 @@ describe("Tool Handlers", () => {
     expect(parsed.meta).toMatchObject({ returned: 1, possibly_more: false });
 
     const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
-    const standingsUrl = new URL(fetchMock.mock.calls[1][0]);
+    const standingsUrl = new URL(fetchMock.mock.calls[0][0]);
 
     expect(standingsUrl.pathname).toBe("/v3/football/standings/live/leagues/501");
-    expect(standingsUrl.searchParams.get("include")).toBe("participant;details;group;round");
+    expect(standingsUrl.searchParams.get("include")).toBe("participant;details;group;round;stage");
     expect(standingsUrl.searchParams.get("per_page")).toBeNull();
   });
 
   it("get_standings surfaces group and round and orders group-stage rows by group then position", async () => {
     globalThis.fetch = mockFetchJson(
       // 1. league existence check
-      { data: { id: 732, name: "World Cup" } },
       // 2. live standings — returned interleaved with per-group positions
       {
         data: [
@@ -1757,16 +1753,14 @@ describe("Tool Handlers", () => {
     ]);
     expect(parsed.data[0]).toMatchObject({ group: { id: 2, name: "Group A" }, round: { id: 9, name: "3" }, points: 9 });
 
-    const url = new URL((globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[1][0]);
+    const url = new URL((globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]);
     expect(url.pathname).toBe("/v3/football/standings/live/leagues/732");
-    expect(url.searchParams.get("include")).toBe("participant;details;group;round");
+    expect(url.searchParams.get("include")).toBe("participant;details;group;round;stage");
   });
 
   it("get_standings falls back to season standings when live returns 404", async () => {
     globalThis.fetch = mockFetchJson(
-      // 1. getEntityReference → /leagues/501
-      { data: { id: 501, name: "Premiership" } },
-      // 2. live standings → 404 ("No result(s) found... or no subscription access")
+      // 1. live standings → 404 ("No result(s) found... or no subscription access")
       {
         status: 404,
         data: {
@@ -1774,7 +1768,7 @@ describe("Tool Handlers", () => {
             "No result(s) found matching your request. Either the query did not return any results or you don't have access to it via your current subscription.",
         },
       },
-      // 3. fallback → /leagues/501?include=currentseason
+      // 2. fallback → /leagues/501?include=currentseason
       {
         data: {
           id: 501,
@@ -1782,7 +1776,7 @@ describe("Tool Handlers", () => {
           currentseason: { id: 23456, name: "2025/2026" },
         },
       },
-      // 4. /standings/seasons/23456
+      // 3. /standings/seasons/23456
       {
         data: [
           {
@@ -1822,12 +1816,12 @@ describe("Tool Handlers", () => {
     expect(parsed.meta).toMatchObject({ returned: 1, possibly_more: false });
 
     const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
-    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
 
-    const livePath = new URL(fetchMock.mock.calls[1][0]).pathname;
-    const fallbackLeaguePath = new URL(fetchMock.mock.calls[2][0]).pathname;
-    const fallbackLeagueIncludes = new URL(fetchMock.mock.calls[2][0]).searchParams.get("include");
-    const seasonPath = new URL(fetchMock.mock.calls[3][0]).pathname;
+    const livePath = new URL(fetchMock.mock.calls[0][0]).pathname;
+    const fallbackLeaguePath = new URL(fetchMock.mock.calls[1][0]).pathname;
+    const fallbackLeagueIncludes = new URL(fetchMock.mock.calls[1][0]).searchParams.get("include");
+    const seasonPath = new URL(fetchMock.mock.calls[2][0]).pathname;
 
     expect(livePath).toBe("/v3/football/standings/live/leagues/501");
     expect(fallbackLeaguePath).toBe("/v3/football/leagues/501");
@@ -1837,7 +1831,6 @@ describe("Tool Handlers", () => {
 
   it.each([5001, 5013])("get_standings skips season fallback on live include error %i", async (code) => {
     globalThis.fetch = mockFetchJson(
-      { data: { id: 501, name: "Premiership" } },
       { status: 404, data: { code } },
     );
 
@@ -1845,14 +1838,12 @@ describe("Tool Handlers", () => {
       kind: "upstream_error",
       apiCode: code,
     });
-    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
 
   it("get_standings still surfaces non-404 errors from the live endpoint", async () => {
     globalThis.fetch = mockFetchJson(
-      // 1. getEntityReference → /leagues/501
-      { data: { id: 501, name: "Premiership" } },
-      // 2. live standings → 401 (auth error must NOT be swallowed by fallback)
+      // 1. live standings → 401 (auth error must NOT be swallowed by fallback)
       {
         status: 401,
         data: { message: "Unauthenticated." },
@@ -1865,7 +1856,7 @@ describe("Tool Handlers", () => {
     });
 
     const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   // ── get_odds ────────────────────────────────────────────────────────────
@@ -3666,8 +3657,6 @@ describe("Prompt Handlers", () => {
           },
         ],
       },
-      // fetchStandings → entity reference GET /leagues/8
-      { data: { id: 8, name: "Premier League" } },
       // fetchStandings → GET /standings/live/leagues/8
       {
         data: [

@@ -274,14 +274,13 @@ Constraint:
 
 ### `get_standings`
 
-Get the standings table for a league. The tool returns the full table and sets `meta.cap` to `null`. An empty result or plain 404 from the live endpoint triggers a lookup for the league's current season. Include errors (404 codes 5001 and 5013) surface as `upstream_error` with the API code.
+Supply the league `id`. Live standings take priority. If none are available or the live endpoint returns a plain 404, the server checks the league's current season. Include errors 5001 and 5013 stop the lookup. To choose another season, pass `season_id` from `get_historic_seasons`.
 
-Inputs:
-- `id` (required)
+```json
+{ "id": 8, "season_id": 700, "includes": ["form", "rule"] }
+```
 
-Output:
-- `{ data, meta }` envelope; each standing row contains `position`, `team`, `group`, `round`, `played`, `won`, `drawn`, `lost`, `gd`, and `points`
-- `group` is `{ id, name }` for group-stage competitions (World Cup, Champions League league phase, MLS conferences) and `null` for single-table leagues; rows are ordered by group then position so each group reads 1→N. `round` is `{ id, name }` for the matchday the table reflects (`null` if absent)
+The table gives `position`, `team`, `group`, `round`, `played`, `won`, `drawn`, `lost`, `gd` and `points`. Compare positions within the same stage and group. The optional `stage` identifies split tables. Request `form` for the last five outcomes in chronological order. Request `rule` for an official label when available. A table position alone cannot establish qualification or relegation.
 
 ### `get_historic_seasons`
 
