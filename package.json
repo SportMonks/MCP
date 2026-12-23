@@ -14,6 +14,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "check:openapi": "npm run build && node scripts/check-openapi.mjs",
     "check:reference": "npm run build && node scripts/reference.mjs",
     "prepublishOnly": "npm run build && npm test"
   },

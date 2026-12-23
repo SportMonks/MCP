@@ -664,3 +664,14 @@ npm install
 npm run build
 npm test
 ```
+
+Before release run both checks below. Each builds the current source first.
+
+```bash
+npm run check:reference -- /path/to/approved-public-spec.json
+npm run check:openapi -- /path/to/current-approved-spec.json
+```
+
+The first command verifies the offline index against the pinned public file, including its SHA-256. After reviewing a replacement, update the source pin and run `npm run check:reference -- /path/to/approved-public-spec.json --write`. Review the generated diff and the index hash in the tests.
+
+The second check covers all seven recipes in create and extend modes plus two league-only variants. A draft can pass structural checks while the production reader correctly refuses to serve it. Release requires a current, approved and distributable contract. Nested fields, plan access and generated apps need separate verification.
