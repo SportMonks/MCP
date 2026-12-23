@@ -1637,7 +1637,7 @@ async function getMatchPreview(id: number) {
 }
 
 async function fetchFixtureDetails(
-  fixtureId: number,
+  fixtureId: number | number[],
   includes: FixtureDetailInclude[],
 ) {
   // Request the player's position labels directly to avoid loading all types.
@@ -1664,7 +1664,8 @@ async function fetchFixtureDetails(
 
   let payload: unknown;
   try {
-    payload = await apiRequest(`/fixtures/${fixtureId}`, {
+    const path = Array.isArray(fixtureId) ? "multi/" + fixtureId.join(",") : fixtureId;
+    payload = await apiRequest("/fixtures/" + path, {
       include: includeValue,
     });
   } catch (error) {
@@ -1688,7 +1689,9 @@ async function fetchFixtureDetails(
     throw error;
   }
 
-  const fixtures = [getRequiredFixture(payload, fixtureId)];
+  const fixtures = Array.isArray(fixtureId)
+    ? getResponseItems(payload).filter(row => fixtureId.includes(getNumber(row, ["id"]) ?? -1))
+    : [getRequiredFixture(payload, fixtureId)];
   const needsTypes = fixtures.some(row => includes.some(key => {
     if (!["lineups", "statistics", "events", "referees"].includes(key)) return false;
     return toRecordArray(row[key]).some(item => {
@@ -1698,7 +1701,13 @@ async function fetchFixtureDetails(
     });
   }));
   await Promise.all([ensureMissingStates(fixtures), needsTypes && ensureTypes()]);
-  return mapFixtureDetails(fixtures[0], includes);
+  if (!Array.isArray(fixtureId)) return mapFixtureDetails(fixtures[0], includes);
+
+  const byId = new Map<number, JsonRecord>();
+  for (const row of fixtures) byId.set(getNumber(row, ["id"])!, row);
+  const data = fixtureId.flatMap(id => byId.has(id) ? [mapFixtureDetails(byId.get(id)!, includes)] : []);
+  const missing = fixtureId.filter(id => !byId.has(id));
+  return { data, meta: { returned: data.length, partial: missing.length > 0, missing_ids: missing } };
 }
 
 function mapFixtureDetails(fixture: JsonRecord, includes: FixtureDetailInclude[]) {
@@ -1838,7 +1847,7 @@ function mapFixtureDetails(fixture: JsonRecord, includes: FixtureDetailInclude[]
       { team_id: number; team_name: string | null; xg: number | null; xg_on_target: number | null }
     >();
 
-    for (const row of toRecordArray(readPath(fixture, ["xgfixture"]))) {
+    for (const row of toRecordArray(fixture.xgfixture ?? fixture.xGFixture)) {
       const typeId = getNumber(row, ["type_id"]);
       if (typeId !== XG_TYPE_ID && typeId !== XGOT_TYPE_ID) {
         continue;
@@ -1866,7 +1875,13 @@ function mapFixtureDetails(fixture: JsonRecord, includes: FixtureDetailInclude[]
       xgByTeam.set(teamId, existing);
     }
 
-    response.xg = [...xgByTeam.values()];
+    const values = [...xgByTeam.values()];
+    response.xg = values;
+    if (!values.some(row => row.xg !== null)) {
+      response.xg_guidance = isAwaitingScore(fixture)
+        ? "This fixture has no active score. Check its current status and kick-off time before looking for xG."
+        : "No xG value was returned. Check the fixture state, league coverage and plan access. The exact cause is unknown.";
+    }
   }
 
   if (includes.includes("predictions")) {
@@ -1962,7 +1977,7 @@ function mapFixtureDetails(fixture: JsonRecord, includes: FixtureDetailInclude[]
   return response;
 }
 
-async function getFixtureDetails(fixtureId: number, includes: FixtureDetailInclude[]) {
+async function getFixtureDetails(fixtureId: number | number[], includes: FixtureDetailInclude[]) {
   return jsonResponse(await fetchFixtureDetails(fixtureId, includes));
 }
 
@@ -3451,15 +3466,12 @@ const tools: ToolDefinition[] = [
   },
   {
     name: "get_fixture_details",
-    description:
-      "Gets detailed fixture data with optional whitelisted expansions for lineups, events, statistics, predictions, xg, referees, and tv_stations. Predictions return curated match probabilities (percentages, 0-100) plus value_bets filtered to genuine value flags (is_value true upstream) — an empty value_bets array is the norm (~99% of fixtures) — and require a Sportmonks subscription with the predictions add-on. The xg include returns Expected Goals (xG) and Expected Goals on Target (xGoT) per team for finished and live fixtures; it is an empty array for upcoming fixtures or fixtures without xG coverage. The referees include returns the match officials, each with referee_id, name, and type (role, e.g. Referee, 1st Assistant, 4th Official). The tv_stations include returns the broadcasters showing the fixture grouped by country — an object mapping country name to a sorted list of station names (with the station's url in parentheses when it has one), duplicate channel records collapsed; an empty object when none are listed.",
+    description: "Fixture scores and optional details. Pass one fixture_id or up to ten fixture_ids. Check meta.missing_ids for partial batches. Some includes require add-ons.",
     inputSchema: {
       type: "object",
       properties: {
-        fixture_id: {
-          type: "integer",
-          description: "Sportmonks fixture id.",
-        },
+        fixture_id: { type: "integer", minimum: 1 },
+        fixture_ids: { type: "array", items: { type: "integer", minimum: 1 }, minItems: 1, maxItems: 10, uniqueItems: true },
         includes: {
           type: "array",
           items: {
@@ -3467,13 +3479,19 @@ const tools: ToolDefinition[] = [
             enum: ["lineups", "events", "statistics", "predictions", "xg", "referees", "tv_stations"],
           },
           description:
-            "Optional subset of ['lineups', 'events', 'statistics', 'predictions', 'xg', 'referees', 'tv_stations'] to expand on top of the base fixture data.",
+            "Optional data to add to each result.",
         },
       },
-      required: ["fixture_id"],
+      required: [],
     },
     async handler(args) {
-      const fixtureId = requirePositiveInteger(args.fixture_id, "fixture_id");
+      const ids = requireOptionalPositiveIntegerArray(args.fixture_ids, "fixture_ids");
+      if (ids && (args.fixture_id !== undefined ||
+          ids.length > 10 || ids.length !== (args.fixture_ids as unknown[]).length)) {
+        throw new SportmonksToolError("validation_error", "Invalid fixture batch.",
+          "Supply one fixture_id or up to ten distinct fixture_ids.");
+      }
+      const fixtureId = ids ?? requirePositiveInteger(args.fixture_id, "fixture_id");
       const includes = requireEnumArray(
         args.includes,
         "includes",
@@ -3939,6 +3957,8 @@ Explore
   A null score is unknown. A score of zero is a value.
 - get_matches defaults to 20 results and accepts up to 50. Check meta.next_page.
   For other lists check meta.possibly_more before claiming completeness.
+- For xG or lineups call get_fixture_details with includes and either fixture_id for one
+  object or fixture_ids for up to 10. Only batches return data and meta.missing_ids.
 - Prediction probabilities use a 0 to 100 scale. value_bets includes only flagged bets
   and can be empty. Bet codes 1, X and 2 mean home win, draw and away win.
 - get_match_facts with basis=both returns h2h and team views from the same pages.

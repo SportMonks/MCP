@@ -150,6 +150,32 @@ describe("match discovery", () => {
   });
 });
 
+describe("batched fixture details", () => {
+  it("keeps requested order, preserves scores and identifies missing IDs", async () => {
+    reply([{ ...fixture, id: 103 }, fixture]);
+    const v = await call({ fixture_ids: [101, 102, 103], includes: ["xg"] }, "get_fixture_details");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(url().pathname).toBe("/v3/football/fixtures/multi/101,102,103");
+    expect(url().searchParams.get("include")).toContain("xGFixture");
+    expect(v.data.map((x: typeof fixture) => x.id)).toEqual([101, 103]);
+    expect(v.data[0].scores).toEqual({ home: 0, away: 1 });
+    expect(v.meta).toMatchObject({ missing_ids: [102], returned: 2, partial: true });
+  });
+
+  it("returns the original single object when a legacy caller sends an unused null batch", async () => {
+    reply(fixture);
+    const v = await call({ fixture_id: 101, fixture_ids: null }, "get_fixture_details");
+    expect(v.id).toBe(101);
+    expect(url().pathname).toBe("/v3/football/fixtures/101");
+  });
+
+  it.each([{ fixture_ids: null }, { fixture_ids: [] }, { fixture_ids: [1, 1] }, { fixture_id: 1, fixture_ids: [1] },
+    { fixture_ids: Array.from({ length: 11 }, (_, i) => i + 1) }])("requires one input and at most ten distinct IDs %#", async args => {
+    await expect(call(args, "get_fixture_details")).rejects.toMatchObject({ kind: "validation_error" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 it("retains historic as an unfiltered calendar window and composes league and completion filters", async () => {
   reply([fixture]); reply([fixture]);
   await call({ ...league, timeframe: "historic" });
@@ -183,6 +209,17 @@ it("preserves current IANA names, corrects casing and explains rejected timezone
   });
 });
 
+it("uses inline lineup positions and standard types even from a cold start", async () => {
+  const player = { id: 8, detailed_position_id: 77, detailedposition: { id: 77, name: "Winger" } };
+  const lineups = [11, 12].map(type_id => ({ player, type_id, position: { id: 27, name: "Attacker" } }));
+  reply([{ ...fixture, lineups }]);
+  const r = await call({ fixture_ids: [101], includes: ["lineups"] }, "get_fixture_details");
+  expect(r.data[0].lineups).toMatchObject([
+    { type: "lineup", detailed_position: "Winger" }, { type: "bench", detailed_position: "Winger" },
+  ]);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
 it("limits explicit finished head-to-head queries to the same completion states", async () => {
   reply([fixture]);
   await call({ ...team, opponent_id: 20, timeframe: "finished" });
@@ -203,4 +240,14 @@ it("distinguishes no live games from a rejected account", async () => {
   expect(r.data).toEqual([]);
   expect(r.meta.next_step).toContain("unknown");
   expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it("explains missing xG without inventing a denial, and preserves a real zero", async () => {
+  reply([fixture, { ...fixture, id: 102, state_id: 1 },
+    { ...fixture, id: 103, xGFixture: [{ participant_id: 14, type_id: 5304, data: { value: 0 } }] }]);
+  const r = await call({ fixture_ids: [101, 102, 103], includes: ["xg"] }, "get_fixture_details");
+  expect(r.data[0].xg_guidance).toContain("unknown");
+  expect(r.data[1].xg_guidance).toContain("kick-off time");
+  expect(r.data[2].xg[0].xg).toBe(0);
+  expect(r.data[2]).not.toHaveProperty("xg_guidance");
 });

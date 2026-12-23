@@ -196,7 +196,7 @@ describe("Tool Registry", () => {
     expect(toolMap.get("get_squad")?.inputSchema.required).toEqual(["team_id"]);
     expect(toolMap.get("get_matches")?.inputSchema.required).toEqual([]);
     expect(toolMap.get("get_match_preview")?.inputSchema.required).toEqual(["id"]);
-    expect(toolMap.get("get_fixture_details")?.inputSchema.required).toEqual(["fixture_id"]);
+    expect(toolMap.get("get_fixture_details")?.inputSchema.required).toEqual([]);
     expect(toolMap.get("get_standings")?.inputSchema.required).toEqual(["id"]);
     expect(toolMap.get("get_historic_seasons")?.inputSchema.required).toEqual(["league_id"]);
     expect(toolMap.get("get_topscorers")?.inputSchema.required).toEqual(["season_id", "type"]);

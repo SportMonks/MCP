@@ -114,7 +114,7 @@ List tools return `{ data, meta }`. Check `meta.returned`, `meta.cap` and `meta.
 
 `get_pressure_index` also returns a `{ data, meta }` envelope, but `meta` carries `returned`, `cap`, `possibly_more`, and the applied `mode`; its `data` is mode-dependent (summary aggregates or a per-minute timeline) rather than a flat list. `get_fixture_news` returns a `{ data, meta }` envelope too, with `data` carrying `prematch`/`postmatch` article arrays and `meta` = `{ timing, returned: { per type } }`. `get_rivals` returns a `{ data, meta }` envelope where `meta` = `{ team_id, returned }`. `get_commentaries` returns a `{ data, meta }` envelope where `data` is a flat list of key-moment lines (`{ minute, comment, is_goal }`) and `meta` = `{ fixture_id, returned }`. `get_totw` returns a flat object `{ league_id, round, formation, players, meta }` (the 11-player selection in `players`) where `meta` = `{ returned, scope, league_id, round_id }`.
 
-Single-entity tools (`get_player`, `get_team`, `get_league`, `get_coach`, `get_referee`, `get_venue`, `get_match_preview`, `get_fixture_details`) and `get_historic_seasons` return a JSON object or array directly without an envelope.
+Profiles, match previews and single-fixture details return an object. `get_historic_seasons` returns an array. A fixture batch returns `{ data, meta }`.
 
 ### `search`
 
@@ -249,10 +249,14 @@ Constraint:
 
 ### `get_fixture_details`
 
-Get detailed fixture data with optional expansions.
+Use one `fixture_id` for the original object response or `fixture_ids` for a batch of 1–10 distinct IDs.
 
-Inputs:
-- `fixture_id` (required)
+```json
+{ "fixture_ids": [123, 456], "includes": ["xg", "lineups"] }
+```
+
+A batch keeps the requested order and identifies absent fixtures in `meta.missing_ids`. Check `meta.partial` before comparing results. This flag concerns missing fixtures. An available fixture may still have missing xG or lineup data. When requested xG has no value, `xg_guidance` explains what to check before drawing conclusions about coverage or plan access.
+
 - `includes` (optional): subset of `lineups`, `events`, `statistics`, `predictions`, `xg`, `referees`, `tv_stations`
 
 Output:
