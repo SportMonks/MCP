@@ -55,4 +55,29 @@ describe("focused lookups", () => {
     expect(url(1).pathname).toBe("/v3/core/types");
     expect(url(3).pathname).toBe("/v3/core/types");
   });
+
+  it("puts exact names before the cutoff and exposes both countries for clarification", async () => {
+    const similar = Array.from({ length: 28 }, (_, index) => ({ id: index + 100, name: "A Super League " + index }));
+    reply([...similar, { id: 1, name: "Super League", country: { name: "Switzerland" } },
+      { id: 2, name: "Super League", country: { name: "Greece" } }]);
+    const v = await call("search", { type: "league", query: "super LEAGUE" });
+    expect(v.data).toHaveLength(25);
+    expect(v.data.slice(0, 2).map((row: { country: string }) => row.country)).toEqual(["Switzerland", "Greece"]);
+    expect(v.meta).toMatchObject({ ambiguous_league: true, possibly_more: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
+
+it("matches accents like the API for ranking and ambiguity", async () => {
+  const similar = Array.from({ length: 28 }, (_, i) => ({ id: i + 100, name: "A Sao Paulo " + i }));
+  reply([...similar, { id: 1, name: "São Paulo" }]);
+  expect((await call("search", { type: "team", query: "Sao Paulo" })).data[0].id).toBe(1);
+  reply([{ id: 2, name: "Primera División" }, { id: 3, name: "Primera Division" }]);
+  expect((await call("search", { type: "league", query: "Primera Division" })).meta.ambiguous_league).toBe(true);
+});
+
+it.each([["Brondby", "Brøndby"], ["Wisla Plock", "Wisła Płock"], ["Kasimpasa", "Kasımpaşa"]])(
+  "ranks the exact transliteration of %s before the cap", async (query, name) => {
+    reply([...Array.from({ length: 28 }, (_, i) => ({ id: i + 1, name: "A " + query })), { id: 99, name }]);
+    expect((await call("search", { type: "team", query })).data[0].id).toBe(99);
+  });

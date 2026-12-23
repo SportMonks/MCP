@@ -125,9 +125,9 @@ Inputs:
 - `type` (optional): `player`, `team`, `league`, `coach`, `referee`, `venue`, `all` (default)
 
 Output:
-- `{ data, meta }` envelope; `data` contains up to 25 items sorted alphabetically by name
+- Up to 25 matches. Within the pages fetched from Sportmonks, exact names come first regardless of case or accents. Remaining names are alphabetical.
 - Each item contains `id`, `entity_type` (`player`, `team`, `league`, `coach`, `referee`, or `venue`), `name`, and `country` (`country` may be `null` when Sportmonks doesn't provide one; useful for disambiguating generic names like the dozen leagues called "Super League")
-- `meta` is `{ returned, cap, possibly_more }` (`cap` is 25); `possibly_more` is `true` when more matched upstream (across the queried entity endpoints) than the 25 returned
+- Check `meta.possibly_more` for truncation. When `meta.ambiguous_league` is true, confirm the country or ID before choosing a league.
 
 ### `get_player`
 
