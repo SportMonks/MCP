@@ -31,6 +31,7 @@
   "files": [
     "dist",
     "README.md",
+    "OBSERVABILITY.md",
     "LICENSE"
   ],
   "license": "MIT",

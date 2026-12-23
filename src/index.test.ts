@@ -310,7 +310,7 @@ describe("Response Helpers", () => {
 
     expect(result.isError).toBe(true);
     expect(parsed.ok).toBe(false);
-    expect(parsed.error.message).toBe("boom");
+    expect(parsed.error.message).not.toContain("boom");
     expect(parsed.error.how_to_fix).toContain("Retry");
   });
 });
@@ -398,6 +398,7 @@ describe("apiRequest", () => {
     const calledUrl = new URL(fetchMock.mock.calls[0][0]);
     expect(calledUrl.origin + calledUrl.pathname).toBe(`${FOOTBALL_API_BASE_URL}/teams/14`);
     expect(calledUrl.searchParams.has("api_token")).toBe(false);
+    expect(fetchMock.mock.calls[0][1]).toMatchObject({ redirect: "error", cache: "no-store" });
     expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe("test-api-token");
     expect(calledUrl.searchParams.get("include")).toBe("country");
   });
@@ -407,6 +408,7 @@ describe("apiRequest", () => {
     globalThis.fetch = mockFetchJson({ data: [] });
 
     await expect(apiRequest("/teams/14")).rejects.toThrow("SPORTMONKS_API_TOKEN is not set");
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("throws descriptive upstream errors", async () => {
@@ -426,11 +428,30 @@ describe("apiRequest", () => {
     expect(parseToolJson(denied).error.code).toBe(5007);
   });
 
-  it.each([401, 403, 404, 422, 429, 503])("keeps raw HTTP %i errors out of tool output", async (status) => {
+  it.each([
+    [400, "validation_error", /parameter/i], [401, "authentication_error", /token/i],
+    [403, "authentication_error", /access was denied/i], [404, "not_found", /resource/i],
+    [422, "validation_error", /parameter/i], [429, "rate_limit_error", /rate limited/i],
+    [503, "upstream_error", /503/],
+  ] as const)("classifies HTTP %i without exposing private error text", async (status, type, message) => {
     globalThis.fetch = mockFetchJson({ status, data: { message: "private-message", link: "?api_token=test-api-token" } });
-    const result = await apiRequest("/teams/14").catch(errorResponse);
-    expect(result).toMatchObject({ isError: true });
+    const result = await apiRequest("/teams/14").then(jsonResponse, errorResponse);
+    expect(result.isError).toBe(true);
     expect(JSON.stringify(result)).not.toMatch(/private-message|test-api-token/);
+    expect(parseToolJson(result).error).toMatchObject({
+      type, message: expect.stringMatching(message), how_to_fix: expect.any(String),
+    });
+  });
+
+  it.each([
+    [400, 5009, /legacy plan/i], [403, 5002, /include/i], [403, 5007, /endpoint/i],
+  ] as const)("explains HTTP %i code %i without guessing entitlement", async (status, code, cause) => {
+    globalThis.fetch = mockFetchJson({ status, data: { code, message: "private-message" } });
+    const result = await apiRequest("/fixtures").then(jsonResponse, errorResponse);
+    expect(parseToolJson(result).error).toMatchObject({
+      type: "authentication_error", code, message: expect.stringMatching(cause),
+    });
+    expect(result.content[0].text).not.toContain("private-message");
   });
 
   it.each([5001, 5013])("get_fixture_details reports include error %i without upstream text", async (code) => {

@@ -21,16 +21,16 @@ To disable file logging, set `SPORTMONKS_LOG_FILE=off` (or `none`, or an empty s
 One JSON object per line (JSONL). Each entry records a single `tools/call` request.
 
 ```json
-{"ts":"2026-04-19T13:42:11.204Z","tool":"get_team","args":{"id":14},"duration_ms":187,"outcome":"ok"}
-{"ts":"2026-04-19T13:42:15.911Z","tool":"get_standings","args":{"id":501},"duration_ms":612,"outcome":"ok"}
-{"ts":"2026-04-19T13:42:20.003Z","tool":"get_match_preview","args":{"id":99999999},"duration_ms":298,"outcome":"error","error_kind":"not_found"}
+{"ts":"2026-04-19T13:42:11.204Z","tool":"get_team","args":{},"duration_ms":187,"outcome":"ok"}
+{"ts":"2026-04-19T13:42:15.911Z","tool":"get_standings","args":{},"duration_ms":612,"outcome":"ok"}
+{"ts":"2026-04-19T13:42:20.003Z","tool":"get_match_preview","args":{},"duration_ms":298,"outcome":"error","error_kind":"not_found"}
 ```
 
 | Field | Meaning |
 | --- | --- |
 | `ts` | ISO 8601 timestamp when the call completed |
-| `tool` | Tool name (e.g. `get_player`, `get_matches`) |
-| `args` | Arguments passed to the tool |
+| `tool` | Registered tool name or `unknown_tool` for unrecognised names |
+| `args` | Always `{}`. The field stays for log-reader compatibility. Tool inputs are never recorded. |
 | `duration_ms` | End-to-end duration in milliseconds, including validation, upstream HTTP, and response formatting |
 | `outcome` | `ok` or `error` |
 | `error_kind` | Only present when `outcome` is `error`; one of the error types below |
@@ -39,12 +39,12 @@ One JSON object per line (JSONL). Each entry records a single `tools/call` reque
 
 | `error_kind` | Cause | First thing to check |
 | --- | --- | --- |
-| `validation_error` | Tool was called with invalid inputs (bad id, bad enum, etc.) | The `args` field in the log line shows what was sent |
-| `authentication_error` | Missing token, invalid token, or the token does not cover the requested endpoint/subscription tier | Verify `SPORTMONKS_API_TOKEN` and check the subscription in MySportmonks |
-| `not_found` | Sportmonks does not have the requested id | Confirm the id with the `search` tool; check subscription access |
+| `validation_error` | A tool rejected invalid input or the API returned HTTP 400 or 422 | Check the tool schema, then verify the API parameters and filters |
+| `authentication_error` | Missing or rejected token, or insufficient access | Check `SPORTMONKS_API_TOKEN` and verify access to the requested endpoint and includes. |
+| `not_found` | Unknown resource ID | Check the ID with `search`. |
 | `rate_limit_error` | Sportmonks rate limit hit | Wait and retry; avoid rapid bursts |
-| `upstream_error` | Unknown include (404 code 5001), unavailable relation (404 code 5013), other unhandled HTTP errors or a timeout (`>20s`) | Check the endpoint's supported includes for 5001 and 5013. For other errors, check Sportmonks status. |
-| `tool_error` | Unknown tool name, or an unexpected exception not classified above | Call `tools/list` to confirm the tool name |
+| `upstream_error` | Unknown include (404 code 5001), unavailable relation (404 code 5013), route or response mismatch, service failure or timeout | Check the endpoint's supported includes for 5001 and 5013. Verify the service contract and availability. |
+| `tool_error` | Unknown tool name or unexpected exception | Check `tools/list` and follow `how_to_fix`. |
 
 The full `how_to_fix` guidance is included in the JSON error response returned to the MCP client, not in the log line.
 
@@ -72,8 +72,7 @@ Calls above ~2 s usually mean Sportmonks is slow or the payload is large. Calls 
 
 1. Find the most recent error entries in the log and note `error_kind`.
 2. Match `error_kind` against the table above.
-3. If it is `authentication_error` on an endpoint you expect to access, check the subscription page in MySportmonks for that data surface.
-4. If it is `upstream_error`, look at the tool response `details` field — it contains the raw Sportmonks response body.
+3. For `upstream_error`, check the response's `message`, `how_to_fix` and optional numeric code. The server keeps `details` null and discards private service errors.
 
 ### "Nothing is being logged"
 
@@ -124,8 +123,7 @@ Multi-page walks for `get_match_facts` and the shared mappings use the API's **c
 ## Reproducing a Tool Call Locally
 
 ```bash
-# Launch the server with a clean log path
-SPORTMONKS_API_TOKEN="your-token" \
+# Load SPORTMONKS_API_TOKEN privately before launching with a clean log path.
 SPORTMONKS_LOG_FILE="$(pwd)/mcp-debug.log" \
 node dist/index.js
 ```
@@ -138,4 +136,6 @@ Then send a `tools/call` from your MCP client and inspect `mcp-debug.log`.
 | --- | --- | --- | --- |
 | `SPORTMONKS_API_TOKEN` | Yes | — | Sportmonks API token |
 | `SPORTMONKS_LOG_FILE` | No | `<os.tmpdir()>/sportmonks-football-mcp.log` | Absolute path for the local log file. Set to `off`, `none`, or empty to disable file logging |
-| `SPORTMONKS_DEBUG_URLS` | No | `off` | Set to `1`, `true`, `yes`, or `on` to log every outbound Sportmonks URL to stderr (with `api_token` redacted). Useful for confirming which endpoint actually served a response (e.g. live vs. season fallback in `get_standings`) |
+| `SPORTMONKS_DEBUG_URLS` | No | `off` | Set to `1` for request paths on stderr. These can contain IDs. Query strings and search terms are omitted. |
+
+Avoid sharing logs containing customer data.

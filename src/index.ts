@@ -521,7 +521,7 @@ function fixtureHasStarted(fixture: unknown) {
 // ── API Helpers ──────────────────────────────────────────────────────────────
 
 function getApiToken() {
-  return process.env.SPORTMONKS_API_TOKEN ?? "";
+  return process.env.SPORTMONKS_API_TOKEN?.trim() ?? "";
 }
 
 async function apiRequest(
@@ -555,6 +555,8 @@ async function apiRequest(
   try {
     const response = await fetch(url.toString(), {
       headers: { Authorization: apiToken },
+      redirect: "error",
+      cache: "no-store",
       signal: controller.signal,
     });
     if (response.ok) {
@@ -589,6 +591,18 @@ async function apiError(response: Response) {
     ? body.code
     : undefined;
 
+  if ((response.status === 400 || response.status === 403) && code === 5009) {
+    return new SportmonksToolError("authentication_error", "This legacy plan cannot use the requested API version.",
+      "Check the plan linked to SPORTMONKS_API_TOKEN in MySportmonks or contact support about API 3 access.", code);
+  }
+
+  if (response.status === 400 || response.status === 422) {
+    return new SportmonksToolError(
+      "validation_error", "Sportmonks rejected the request parameters.",
+      "Check the endpoint, dates, timezone, filters and includes against the API reference.", code,
+    );
+  }
+
   if (response.status === 401) {
     return new SportmonksToolError(
       "authentication_error",
@@ -598,10 +612,16 @@ async function apiError(response: Response) {
   }
 
   if (response.status === 403) {
+    if (code === 5002) return new SportmonksToolError("authentication_error",
+      "Access was denied for an include.",
+      "Retry without optional includes and check the include permissions for SPORTMONKS_API_TOKEN in MySportmonks.", code);
+    if (code === 5007) return new SportmonksToolError("authentication_error",
+      "Access was denied for this endpoint.",
+      "Confirm this endpoint is enabled for the account linked to SPORTMONKS_API_TOKEN in MySportmonks.", code);
     return new SportmonksToolError(
       "authentication_error",
-      "Sportmonks rejected the request.",
-      "Verify SPORTMONKS_API_TOKEN and check access to the requested data.",
+      "Sportmonks rejected the request. Access was denied.",
+      "Check access for the account linked to SPORTMONKS_API_TOKEN in MySportmonks. Try without optional includes. The precise restriction is unknown.",
       code,
     );
   }
@@ -621,7 +641,7 @@ async function apiError(response: Response) {
     return new SportmonksToolError(
       "not_found",
       "Sportmonks could not find the requested resource.",
-      "Check the provided id or search term. If needed, use the 'search' tool first to find a valid id.",
+      "Check the ID with search and confirm access. The cause may be missing data or a plan restriction.",
       code,
     );
   }
@@ -652,7 +672,8 @@ async function apiError(response: Response) {
   return new SportmonksToolError(
     "upstream_error",
     `Sportmonks returned HTTP ${response.status}.`,
-    "Check the request parameters and endpoint permissions. Retry later for a server error.",
+    response.status >= 500 ? "Retry later and check Sportmonks service status if this persists."
+      : "Cause unknown. Check the request and confirm account access before retrying.",
     code,
   );
 }
@@ -798,13 +819,9 @@ const DEBUG_URLS = isTruthyEnvFlag(process.env.SPORTMONKS_DEBUG_URLS);
 
 function logUpstreamUrl(url: URL) {
   if (!DEBUG_URLS) return;
-  // Always strip the API token before writing — these lines may end up in
-  // stderr captures, support tickets, or shared screenshots.
-  const redacted = new URL(url.toString());
-  if (redacted.searchParams.has("api_token")) {
-    redacted.searchParams.set("api_token", "REDACTED");
-  }
-  process.stderr.write(`[sportmonks] GET ${redacted.toString()}\n`);
+  // Search terms and cursor values are not safe diagnostics.
+  const path = url.pathname.replace(/\/search\/.*/, "/search/[redacted]");
+  process.stderr.write("[sportmonks] GET " + url.origin + path + "\n");
 }
 
 interface ToolCallLogEntry {
@@ -867,54 +884,17 @@ function textResponse(text: string): ToolResponse {
 }
 
 function errorResponse(error: unknown): ToolResponse {
-  if (error instanceof SportmonksToolError) {
-    return {
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify(
-            {
-              ok: false,
-              error: {
-                type: error.kind,
-                message: error.message,
-                how_to_fix: error.howToFix,
-                details: null,
-                code: error.apiCode,
-                ...error.rateLimit,
-              },
-            },
-            null,
-            2,
-          ),
-        },
-      ],
-      isError: true,
-    };
-  }
-
-  const message = error instanceof Error ? error.message : String(error);
-
+  const safe = error instanceof SportmonksToolError ? error :
+    new SportmonksToolError("tool_error", "The tool could not complete the request.",
+      "Retry once. If this persists, contact support with the tool name.");
   return {
-    content: [
-      {
-        type: "text",
-        text: JSON.stringify(
-          {
-            ok: false,
-            error: {
-              type: "tool_error",
-              message,
-              how_to_fix:
-                "Retry the request. If the same error happens again, relay the message to the user because it may require manual investigation.",
-              details: null,
-            },
-          },
-          null,
-          2,
-        ),
+    ...jsonResponse({
+      ok: false,
+      error: {
+        type: safe.kind, message: safe.message, how_to_fix: safe.howToFix, details: null,
+        code: safe.apiCode, ...safe.rateLimit,
       },
-    ],
+    }),
     isError: true,
   };
 }
@@ -4234,7 +4214,7 @@ async function readResource(uri: string) {
     default:
       throw new SportmonksToolError(
         "not_found",
-        `Unknown resource: ${uri}`,
+        "Unknown resource.",
         "Use 'sportmonks://documentation' or 'sportmonks://openapi', or list resources again.",
       );
   }
@@ -4457,7 +4437,7 @@ async function getPrompt(name: string, args: Record<string, string>) {
   if (!prompt) {
     throw new SportmonksToolError(
       "not_found",
-      `Unknown prompt: ${name}`,
+      "Unknown prompt.",
       `Use one of: ${prompts.map((p) => p.name).join(", ")}. Call prompts/list to see all available prompts.`,
     );
   }
@@ -4487,13 +4467,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name, arguments: args } = request.params;
   const tool = toolMap.get(name);
   const safeArgs = (args ?? {}) as Record<string, unknown>;
+  const loggedArgs = {};
   const startedAt = performance.now();
 
   if (!tool) {
     recordToolCall({
       ts: new Date().toISOString(),
-      tool: name,
-      args: safeArgs,
+      tool: "unknown_tool",
+      args: loggedArgs,
       duration_ms: Math.round(performance.now() - startedAt),
       outcome: "error",
       error_kind: "tool_error",
@@ -4501,7 +4482,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     return errorResponse(
       new SportmonksToolError(
         "tool_error",
-        `Unknown tool: ${name}`,
+        "Unknown tool.",
         "Call list_tools to discover the available tools, then retry with one of those tool names.",
       ),
     );
@@ -4512,7 +4493,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     recordToolCall({
       ts: new Date().toISOString(),
       tool: name,
-      args: safeArgs,
+      args: loggedArgs,
       duration_ms: Math.round(performance.now() - startedAt),
       outcome: result.isError ? "error" : "ok",
     });
@@ -4522,7 +4503,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     recordToolCall({
       ts: new Date().toISOString(),
       tool: name,
-      args: safeArgs,
+      args: loggedArgs,
       duration_ms: Math.round(performance.now() - startedAt),
       outcome: "error",
       error_kind: errorKind,
@@ -4543,7 +4524,7 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
       throw new Error(`${error.message} ${error.howToFix}`);
     }
 
-    throw error;
+    throw new Error("Could not complete the MCP request.");
   }
 });
 
@@ -4563,7 +4544,7 @@ server.setRequestHandler(GetPromptRequestSchema, async (request) => {
       throw new Error(`${error.message} ${error.howToFix}`);
     }
 
-    throw error;
+    throw new Error("Could not complete the MCP request.");
   }
 });
 
@@ -4581,8 +4562,8 @@ async function main() {
 }
 
 if (process.env.VITEST !== "true" && process.env.VITEST !== "1") {
-  main().catch((error) => {
-    console.error("Fatal error:", error);
+  main().catch(() => {
+    console.error("Could not start the Sportmonks Football MCP server.");
     process.exit(1);
   });
 }

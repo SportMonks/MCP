@@ -26,9 +26,9 @@ This server exposes focused Sportmonks Football API tools for search, player/tea
 | --- | --- | --- | --- |
 | `SPORTMONKS_API_TOKEN` | Yes | — | Your Sportmonks API token from MySportmonks |
 | `SPORTMONKS_LOG_FILE` | No | `<os.tmpdir()>/sportmonks-football-mcp.log` | Absolute path for the local tool-call log. Set to `off`, `none`, or empty to disable file logging |
-| `SPORTMONKS_DEBUG_URLS` | No | `off` | Set to `1`, `true`, `yes`, or `on` to log each outbound Sportmonks URL to stderr (with `api_token` redacted). Off by default |
+| `SPORTMONKS_DEBUG_URLS` | No | `off` | Set to `1` to log request paths to stderr. Query strings and search terms are omitted. |
 
-The server sends the token in the `Authorization` header and keeps it out of request URLs.
+Use one stdio process per user. Keep real credentials in private client settings or a secret manager. Keep them out of source control, shared workspace files, logs and screenshots.
 
 ## Installation
 
@@ -507,7 +507,7 @@ Claude Code does not auto-load resources — users attach them explicitly via `@
 
 ## Observability
 
-The server writes one JSON line per tool call to stderr and to a local log file, including tool name, arguments, duration, and outcome. See [OBSERVABILITY.md](OBSERVABILITY.md) for the log format, default paths per OS, and debugging flows.
+The server writes one JSON line per call to stderr and a local log file. All calls record `args` as an empty object. Unregistered names appear as `unknown_tool`. See [OBSERVABILITY.md](OBSERVABILITY.md) for details.
 
 ## Error Format
 
@@ -525,7 +525,16 @@ All tool errors are returned as JSON with this shape:
 }
 ```
 
-The server never forwards raw upstream error bodies. An API error can also include a numeric `code`. A rejected token and denied access both use `authentication_error`. Only an explicit access denial produces guidance about a specific resource or include.
+The server discards private API error text. A rejected token and denied access keep the existing `authentication_error` type. Read the message and numeric code when present.
+
+| Symptom | Next step |
+| --- | --- |
+| Token missing or rejected | Check `SPORTMONKS_API_TOKEN` in the client environment and restart. |
+| Denied include (5002) | Retry without optional includes and confirm access to the requested data. |
+| Denied endpoint (5007) or legacy plan (5009) | Check the account and API version in MySportmonks. |
+| Invalid request (400 or 422) or unavailable include (5001 or 5013) | Check the endpoint, parameter names and includes. |
+| Empty result | Check the ID, date window, fixture state and filters. Ask about coverage and account access separately. Some causes cannot be distinguished. |
+| Service outage | Retry later. If errors persist check the service status. |
 
 For HTTP 429 the server returns `rate_limit_error`. When available, `retry_after_seconds` is the delay in seconds and `reset_at` is a Unix timestamp in seconds. A suspended buffer also returns `reason` set to `BUFFER_SUSPENDED`. The server does not retry automatically.
 
@@ -602,7 +611,7 @@ You don't need to know any Sportmonks ids — the server will look them up. Try 
 
 This server is in beta and the team actively welcomes feedback. If you encounter issues, unexpected behavior, or have ideas for improvements, please email **support@sportmonks.com** and include:
 
-- The specific tool that was called and its arguments
+- The tool name and a minimal example with credentials and personal information removed
 - What you expected versus what actually happened
 - Your AI client (Claude Desktop, Claude Code, Cursor, etc.) and the version of this package
 
