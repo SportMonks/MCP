@@ -14,9 +14,11 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:stdio": "node scripts/stdio-check.mjs",
     "check:openapi": "npm run build && node scripts/check-openapi.mjs",
     "check:reference": "npm run build && node scripts/reference.mjs",
-    "prepublishOnly": "npm run build && npm test"
+    "verify": "npm run typecheck && npm run build && npm test && npm run test:stdio",
+    "prepublishOnly": "npm run verify"
   },
   "keywords": [
     "mcp",

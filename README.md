@@ -659,10 +659,11 @@ That detail helps us reproduce and fix issues quickly.
 
 ## Development
 
+Use a recent Node 20.19+ or 22.12+ installation, or Node 24 or 26. The verification command checks types, builds the server, runs the test suite and exercises the npm tarball through an MCP client with synthetic responses. It requires `tar`.
+
 ```bash
-npm install
-npm run build
-npm test
+npm ci --ignore-scripts
+npm run verify
 ```
 
 Before release run both checks below. Each builds the current source first.
