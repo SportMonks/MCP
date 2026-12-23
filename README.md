@@ -18,7 +18,7 @@ This server exposes focused Sportmonks Football API tools for search, player/tea
 - Built on official Sportmonks Football API 3.0 endpoints
 - Player current-team resolution iterates candidate clubs and rejects national-team relations, so `current_team` returns the player's club rather than their country
 - Unknown ids surface as typed `not_found` errors instead of all-null rows or silent empties — across the entity lookups (`get_player`, `get_team`, `get_league`, `get_coach`, `get_referee`, `get_venue`), the fixture lookups (`get_fixture_details`, `get_match_preview`), `get_standings`, `get_historic_seasons`, `get_rivals`, and `get_totw`; partial-coverage tools still return a clean empty result for real-but-uncovered ids
-- The first tool or prompt request loads and caches types and states. Tool discovery and the OpenAPI resource are available during a Football API outage.
+- Responses use compact JSON. The server validates choices before making requests and loads type and state dictionaries only when needed. Live scores are fetched on every request.
 
 ## Configuration
 

@@ -66,7 +66,7 @@ Typical durations on a healthy connection:
 - `get_match_preview`: 500-1500 ms (two upstream calls)
 - `get_fixture_details` with all includes: 400-1200 ms
 
-Calls above ~2 s usually mean Sportmonks is slow or the payload is large. Calls above 20 s time out with `upstream_error`.
+Each API request has a 20-second timeout. A tool call may make more than one request.
 
 ### "A tool keeps failing"
 
@@ -97,7 +97,7 @@ When `error_kind` is `upstream_error` or `not_found`, use this to know which Spo
 | `get_matches` (upcoming/historic, team) | `/football/fixtures/between/{start}/{end}/{team_id}` |
 | `get_matches` (upcoming/historic, league) | `/football/fixtures/between/{start}/{end}` + `fixtureLeagues:{id}` filter |
 | `get_matches` (live) | `/football/livescores/inplay` |
-| `get_match_preview` | `/football/fixtures/{id}` + `/football/fixtures/head-to-head/{a}/{b}` |
+| `get_match_preview` | `/football/fixtures/{id}?include=participants;state` followed by `/football/fixtures/head-to-head/{a}/{b}` |
 | `get_fixture_details` | `/football/fixtures/{id}` (with `include=predictions`, the whole request requires the predictions add-on; a missing add-on surfaces as `authentication_error`. The `xg` include maps to the `xGFixture` relation; the `referees` include maps to `referees.referee`; the `tv_stations` include maps to `tvStations.tvStation;tvStations.country` — pivot rows are one per station per broadcast country, grouped MCP-side by country name with per-country name dedupe) |
 | `get_standings` | `/football/standings/live/leagues/{id}` first (`include=participant;details;group;round`). An empty result or plain 404 triggers `/football/leagues/{id}?include=currentseason` then `/football/standings/seasons/{current_season_id}` (same includes). Include errors 5001 and 5013 stop the lookup. Group and round appear per row, with group-stage rows sorted by group then position. |
 | `get_historic_seasons` | `/football/leagues/{id}?include=seasons` |
@@ -116,7 +116,7 @@ When `error_kind` is `upstream_error` or `not_found`, use this to know which Spo
 | `get_commentaries` | `/football/commentaries/fixtures/{fixture_id}` — all lines returned in one response (the endpoint ignores page/per_page), then filtered MCP-side to `is_important` (goals + cards) and sorted by `order`. On zero commentary, `/football/fixtures/{fixture_id}` distinguishes no-coverage (empty list) from an unknown fixture (`not_found`) — the commentary endpoint returns 200 + `data:[]` for unknown ids |
 | `get_totw` | `/football/team-of-the-week/leagues/{league_id}/latest?include=player;team;round` — 11 rows returned unordered, sorted MCP-side by `formation_position`; formation/round (repeated per row) lifted to the top level; `position` resolved from the player's `position_id` via the types cache (24 GK / 25 Def / 26 Mid / 27 Attacker). Requires the Team of the Week add-on; on empty, `/football/leagues/{league_id}` probes existence — a real uncovered/round-less league returns an empty result, an unknown league id returns `not_found` |
 
-The first tool or prompt request also loads `/core/types` and `/football/states` for the shared mappings. Concurrent calls share this work. If it fails, a later call can try again.
+Type and state dictionaries load independently on demand from `/core/types` and `/football/states`. Concurrent callers share the relevant request. A later call can retry a failed load. The server reads current scores on each call.
 
 Multi-page walks for `get_match_facts` and the shared mappings use the API's **cursor** when the response provides a `next_cursor` and fall back to offset paging when it doesn't. The first request uses `page=1&per_page=50`. Later cursor requests omit `per_page` because the API rejects it alongside `cursor`.
 

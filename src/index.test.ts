@@ -334,13 +334,11 @@ describe("Reference Data", () => {
     await expect(toolMap.get("get_league")!.handler({ id: 501 })).rejects.toMatchObject({ kind: "upstream_error" });
 
     globalThis.fetch = mockFetchJson(
-      { data: { data: [{ id: 1 }] } },
-      { data: { data: [{ id: 1 }] } },
       { data: { data: { id: 501, name: "Premiership" } } },
     );
     const result = await toolMap.get("get_league")!.handler({ id: 501 });
     expect(parseToolJson(result)).toMatchObject({ id: 501 });
-    expect(globalThis.fetch).toHaveBeenCalledTimes(3);
+    expect(globalThis.fetch).toHaveBeenCalledTimes(1);
   });
 
   it("shares the first reference load across callers and reuses the result", async () => {
@@ -1452,7 +1450,7 @@ describe("Tool Handlers", () => {
     const h2hUrl = new URL(fetchMock.mock.calls[1][0]);
 
     expect(fixtureUrl.pathname).toBe("/v3/football/fixtures/18535517");
-    expect(fixtureUrl.searchParams.get("include")).toBe("participants");
+    expect(fixtureUrl.searchParams.get("include")).toBe("participants;state");
     expect(h2hUrl.pathname).toBe("/v3/football/fixtures/head-to-head/53/62");
     expect(h2hUrl.searchParams.get("include")).toBe("participants;scores");
     expect(h2hUrl.searchParams.get("per_page")).toBe("5");
@@ -1578,7 +1576,7 @@ describe("Tool Handlers", () => {
     const calledUrl = new URL((globalThis.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0]);
     expect(calledUrl.pathname).toBe("/v3/football/fixtures/2001");
     expect(calledUrl.searchParams.get("include")).toBe(
-      "participants;scores;league;state;lineups.player;lineups.position;lineups.detailedPosition;events;statistics",
+      "participants;scores;league;state;lineups.player.detailedPosition;lineups.position;lineups.detailedPosition;events;statistics",
     );
   });
 

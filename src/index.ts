@@ -178,7 +178,8 @@ interface StateLookup {
 
 const typeLookupById = new Map<number, TypeLookup>();
 const stateLookupById = new Map<number, StateLookup>();
-let lookupInitializationPromise: Promise<void> | null = null;
+let loadingTypes: Promise<void> | undefined;
+let loadingStates: Promise<void> | undefined;
 
 // ── JSON Helpers ─────────────────────────────────────────────────────────────
 
@@ -592,9 +593,8 @@ async function fetchAllPages(
   return allItems;
 }
 
-function setReferenceData(typeRecords: JsonRecord[], stateRecords: JsonRecord[]) {
+function setTypes(typeRecords: JsonRecord[]) {
   typeLookupById.clear();
-  stateLookupById.clear();
   knownStatTypeKeys = null;
 
   for (const record of typeRecords) {
@@ -611,7 +611,10 @@ function setReferenceData(typeRecords: JsonRecord[], stateRecords: JsonRecord[])
       name: getString(record, ["name"]),
     });
   }
+}
 
+function setStates(stateRecords: JsonRecord[]) {
+  stateLookupById.clear();
   for (const record of stateRecords) {
     const id = getNumber(record, ["id"]);
     if (id === null) {
@@ -628,29 +631,32 @@ function setReferenceData(typeRecords: JsonRecord[], stateRecords: JsonRecord[])
   }
 }
 
+// Only shared dictionaries are cached. Never cache fixtures, entitlements or user data.
+async function ensureTypes() {
+  if (typeLookupById.size) return;
+  await (loadingTypes ??= fetchAllPages("/types", { baseUrl: CORE_API_BASE_URL })
+    .then(setTypes).finally(() => { loadingTypes = undefined; }));
+}
+
+async function ensureStates() {
+  if (stateLookupById.size) return;
+  await (loadingStates ??= fetchAllPages("/states")
+    .then(setStates).finally(() => { loadingStates = undefined; }));
+}
+
+async function ensureMissingStates(fixtures: JsonRecord[]) {
+  if (fixtures.some(row => getNumber(row, ["state_id"]) !== null && !getStateName(row))) {
+    await ensureStates();
+  }
+}
+
 async function initializeReferenceData() {
-  if (typeLookupById.size > 0 && stateLookupById.size > 0) {
-    return;
-  }
-
-  if (!lookupInitializationPromise) {
-    lookupInitializationPromise = (async () => {
-      const [typeRecords, stateRecords] = await Promise.all([
-        fetchAllPages("/types", { baseUrl: CORE_API_BASE_URL }),
-        fetchAllPages("/states"),
-      ]);
-
-      setReferenceData(typeRecords, stateRecords);
-    })().finally(() => {
-      lookupInitializationPromise = null;
-    });
-  }
-
-  await lookupInitializationPromise;
+  await Promise.all([ensureTypes(), ensureStates()]);
 }
 
 function primeReferenceData(typeRecords: JsonRecord[], stateRecords: JsonRecord[]) {
-  setReferenceData(typeRecords, stateRecords);
+  setTypes(typeRecords);
+  setStates(stateRecords);
 }
 
 // ── Observability ────────────────────────────────────────────────────────────
@@ -1442,6 +1448,7 @@ async function fetchMatches(id: number, type: MatchEntityType, timeframe: MatchT
             (participant) => getNumber(participant, ["id"]) === id,
           ),
     );
+    await ensureMissingStates(filtered);
     const data = filtered.slice(0, MAX_MATCH_RESULTS).map(mapMatch).filter(isUsableMatchRow);
     const truncatedHere = filtered.length > data.length;
     return {
@@ -1482,6 +1489,7 @@ async function fetchMatches(id: number, type: MatchEntityType, timeframe: MatchT
   const payload = await apiRequest(endpoint, params);
   const upstreamHasMore = getBoolean(payload, ["pagination", "has_more"]);
   const items = getResponseItems(payload);
+  await ensureMissingStates(items);
   const data = items.slice(0, MAX_MATCH_RESULTS).map(mapMatch).filter(isUsableMatchRow);
   const truncatedHere = items.length > data.length;
   return {
@@ -1500,6 +1508,16 @@ async function getMatches(id: number, type: MatchEntityType, timeframe: MatchTim
   return jsonResponse(listResponse(data, meta));
 }
 
+function needsPositionLabels(record: JsonRecord) {
+  const player = toRecordArray(readPath(record, ["player"]))[0];
+  return (["position", "detailed_position"] as const).some(key => {
+    const relation = key === "position" ? record.position :
+      record.detailedPosition ?? record.detailedposition ?? player?.detailedPosition ?? player?.detailedposition;
+    const id = getNumber(relation, ["id"]) ?? getNumber(record, [key + "_id"]) ?? getNumber(player, [key + "_id"]);
+    return id !== null && !getPreferredName(relation);
+  });
+}
+
 async function fetchSquad(teamId: number, seasonId?: number) {
   const endpoint =
     seasonId === undefined
@@ -1513,7 +1531,10 @@ async function fetchSquad(teamId: number, seasonId?: number) {
   const payload = await apiRequest(endpoint, { include });
   const upstreamHasMore = getBoolean(payload, ["pagination", "has_more"]);
 
-  const data = getResponseItems(payload).map((record) => {
+  const players = getResponseItems(payload);
+  if (players.some(needsPositionLabels)) await ensureTypes();
+
+  const data = players.map((record) => {
     const player = toRecordArray(readPath(record, ["player"]))[0] ?? null;
     const position = readPath(record, ["position"]);
     const detailedPosition =
@@ -1559,9 +1580,10 @@ async function getSquad(teamId: number, seasonId?: number) {
 
 async function fetchMatchPreview(id: number) {
   const fixturePayload = await apiRequest(`/fixtures/${id}`, {
-    include: "participants",
+    include: "participants;state",
   });
   const fixture = getRequiredFixture(fixturePayload, id);
+  await ensureMissingStates([fixture]);
 
   if (fixtureHasStarted(fixture)) {
     throw new SportmonksToolError(
@@ -1622,17 +1644,10 @@ async function fetchFixtureDetails(
   fixtureId: number,
   includes: FixtureDetailInclude[],
 ) {
-  // For lineups we want the player relation (so we can read the player's
-  // detailed_position_id and resolve a label via the types cache) and the
-  // position relation (broad position name). We also try lineups.detailedPosition
-  // defensively — Sportmonks silently ignores unsupported includes, and some
-  // plans/endpoints surface it directly on the lineup row. The mapper below
-  // reads both `detailedPosition` and `detailedposition` keys to handle either
-  // casing the upstream may emit.
-  // Source: https://docs.sportmonks.com/football/tutorials-and-guides/tutorials/includes/lineups
+  // Request the player's position labels directly to avoid loading all types.
   const expandedIncludes = includes.flatMap((entry) => {
     if (entry === "lineups") {
-      return ["lineups.player", "lineups.position", "lineups.detailedPosition"];
+      return ["lineups.player.detailedPosition", "lineups.position", "lineups.detailedPosition"];
     }
     // The user-facing 'xg' include maps to the Sportmonks 'xGFixture' relation.
     if (entry === "xg") {
@@ -1677,7 +1692,20 @@ async function fetchFixtureDetails(
     throw error;
   }
 
-  const fixture = getRequiredFixture(payload, fixtureId);
+  const fixtures = [getRequiredFixture(payload, fixtureId)];
+  const needsTypes = fixtures.some(row => includes.some(key => {
+    if (!["lineups", "statistics", "events", "referees"].includes(key)) return false;
+    return toRecordArray(row[key]).some(item => {
+      const typeId = getNumber(item, ["type_id"]);
+      if (key !== "lineups") return typeId !== null && !getPreferredName(item.type);
+      return needsPositionLabels(item) || (typeId !== null && typeId !== 11 && typeId !== 12);
+    });
+  }));
+  await Promise.all([ensureMissingStates(fixtures), needsTypes && ensureTypes()]);
+  return mapFixtureDetails(fixtures[0], includes);
+}
+
+function mapFixtureDetails(fixture: JsonRecord, includes: FixtureDetailInclude[]) {
   const { home, away } = getHomeAndAwayParticipants(fixture);
   const scoreSummary = getFixtureScoreSummary(fixture);
 
@@ -1708,7 +1736,8 @@ async function fetchFixtureDetails(
       // Sportmonks has emitted detailedPosition under both camelCase and
       // lowercase keys depending on plan/endpoint — read whichever is present.
       const detailedPosition =
-        readPath(lineup, ["detailedPosition"]) ?? readPath(lineup, ["detailedposition"]);
+        readPath(lineup, ["detailedPosition"]) ?? readPath(lineup, ["detailedposition"]) ??
+        player?.detailedPosition ?? player?.detailedposition;
 
       const positionId =
         getNumber(position, ["id"]) ??
@@ -2041,6 +2070,7 @@ async function fetchTopscorers(
   type: TopscorerType,
   limit: number,
 ) {
+  await ensureTypes();
   const topscorerTypeId = resolveTopscorerTypeId(type);
   const payload = await apiRequest(`/topscorers/seasons/${seasonId}`, {
     include: "player;participant;type",
@@ -2353,6 +2383,7 @@ async function fetchSeasonStats(
   seasonId: number,
   statTypes?: string[],
 ) {
+  await ensureTypes();
   const appliedStatTypes =
     statTypes ?? (entityType === "player" ? DEFAULT_PLAYER_STAT_TYPES : DEFAULT_TEAM_STAT_TYPES);
   if (statTypes !== undefined) {
@@ -2428,6 +2459,7 @@ async function fetchFixtureLineupStats(
   playerIds?: number[],
   statTypes?: string[],
 ) {
+  await ensureTypes();
   const appliedStatTypes = statTypes ?? DEFAULT_LINEUP_STAT_TYPES;
   if (statTypes !== undefined) {
     assertKnownStatTypes(appliedStatTypes, [
@@ -2851,6 +2883,8 @@ async function fetchTransfers(params: {
   const upstreamHasMore = getBoolean(payload, ["pagination", "has_more"]);
   const items = getResponseItems(payload);
 
+  if (items.some(row => getNumber(row, ["type_id"]) !== null)) await ensureTypes();
+
   // Dedupe by id (the scoped endpoints can repeat rows even within one page)
   // and sort newest-dated first (tie-break id desc) so the cap keeps the most
   // recent transfers regardless of the feed's update-time ordering.
@@ -3147,6 +3181,7 @@ async function fetchTotw(leagueId: number) {
   if (rows.length === 0) {
     await getEntityReference(leagueId, "league");
   }
+  if (rows.some(row => getNumber(row, ["player", "position_id"]) !== null)) await ensureTypes();
   const players = rows
     .map(mapTotwPlayer)
     .sort((left, right) => (left.formation_position ?? 0) - (right.formation_position ?? 0));
@@ -3243,7 +3278,6 @@ const tools: ToolDefinition[] = [
       required: ["query"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const query = requireNonEmptyString(args.query, "query");
       const type = requireEnumValue(
         args.type,
@@ -3268,7 +3302,6 @@ const tools: ToolDefinition[] = [
       required: ["id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const id = requirePositiveInteger(args.id, "id");
       return getPlayer(id);
     },
@@ -3287,7 +3320,6 @@ const tools: ToolDefinition[] = [
       required: ["id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const id = requirePositiveInteger(args.id, "id");
       return getTeam(id);
     },
@@ -3306,7 +3338,6 @@ const tools: ToolDefinition[] = [
       required: ["id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const id = requirePositiveInteger(args.id, "id");
       return getLeague(id);
     },
@@ -3325,7 +3356,6 @@ const tools: ToolDefinition[] = [
       required: ["id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const id = requirePositiveInteger(args.id, "id");
       return getCoach(id);
     },
@@ -3344,7 +3374,6 @@ const tools: ToolDefinition[] = [
       required: ["id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const id = requirePositiveInteger(args.id, "id");
       return getReferee(id);
     },
@@ -3363,7 +3392,6 @@ const tools: ToolDefinition[] = [
       required: ["id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const id = requirePositiveInteger(args.id, "id");
       return getVenue(id);
     },
@@ -3382,7 +3410,6 @@ const tools: ToolDefinition[] = [
       required: ["team_id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const teamId = requirePositiveInteger(args.team_id, "team_id");
       return getRivals(teamId);
     },
@@ -3405,7 +3432,6 @@ const tools: ToolDefinition[] = [
       required: ["team_id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const teamId = requirePositiveInteger(args.team_id, "team_id");
       const seasonId = requireOptionalPositiveInteger(args.season_id, "season_id");
       return getSquad(teamId, seasonId);
@@ -3435,7 +3461,6 @@ const tools: ToolDefinition[] = [
       required: ["id", "type"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const id = requirePositiveInteger(args.id, "id");
       const type = requireEnumValue(args.type, "type", ["team", "league"]);
       const timeframe = requireEnumValue(
@@ -3461,7 +3486,6 @@ const tools: ToolDefinition[] = [
       required: ["id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const id = requirePositiveInteger(args.id, "id");
       return getMatchPreview(id);
     },
@@ -3490,7 +3514,6 @@ const tools: ToolDefinition[] = [
       required: ["fixture_id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const fixtureId = requirePositiveInteger(args.fixture_id, "fixture_id");
       const includes = requireEnumArray(
         args.includes,
@@ -3515,7 +3538,6 @@ const tools: ToolDefinition[] = [
       required: ["id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const leagueId = requirePositiveInteger(args.id, "id");
       return getStandings(leagueId);
     },
@@ -3535,7 +3557,6 @@ const tools: ToolDefinition[] = [
       required: ["league_id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const leagueId = requirePositiveInteger(args.league_id, "league_id");
       return getHistoricSeasons(leagueId);
     },
@@ -3563,7 +3584,6 @@ const tools: ToolDefinition[] = [
       required: ["season_id", "type"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const seasonId = requirePositiveInteger(args.season_id, "season_id");
       const type = requireEnumValue(args.type, "type", ["goals", "assists", "cards"]);
       const limit = requirePositiveIntegerWithMaximum(args.limit, "limit", 10, 25);
@@ -3602,7 +3622,6 @@ const tools: ToolDefinition[] = [
       required: ["fixture_id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const fixtureId = requirePositiveInteger(args.fixture_id, "fixture_id");
       const type = requireEnumValue(args.type, "type", ["prematch", "premium"], "prematch");
       const marketId = requireOptionalPositiveInteger(args.market_id, "market_id");
@@ -3645,7 +3664,6 @@ const tools: ToolDefinition[] = [
       required: ["entity_id", "entity_type", "season_id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const entityId = requirePositiveInteger(args.entity_id, "entity_id");
       const entityType = requireEnumValue(args.entity_type, "entity_type", ["player", "team"]);
       const seasonId = requirePositiveInteger(args.season_id, "season_id");
@@ -3678,7 +3696,6 @@ const tools: ToolDefinition[] = [
       required: ["fixture_id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const fixtureId = requirePositiveInteger(args.fixture_id, "fixture_id");
       const playerIds = requireOptionalPositiveIntegerArray(args.player_ids, "player_ids");
       const statTypes = requireOptionalStatTypes(args.stat_types, "stat_types");
@@ -3705,7 +3722,6 @@ const tools: ToolDefinition[] = [
       required: ["fixture_id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const fixtureId = requirePositiveInteger(args.fixture_id, "fixture_id");
       const mode = requireEnumValue(args.mode, "mode", ["summary", "timeline"], "summary");
       return getPressureIndex(fixtureId, mode);
@@ -3749,7 +3765,6 @@ const tools: ToolDefinition[] = [
       required: [],
     },
     async handler(args) {
-      await initializeReferenceData();
       const id = requireOptionalPositiveInteger(args.id, "id");
       const type = requireEnumValue(args.type, "type", ["confirmed", "rumour"], "confirmed");
 
@@ -3857,7 +3872,6 @@ const tools: ToolDefinition[] = [
       required: ["fixture_id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const fixtureId = requirePositiveInteger(args.fixture_id, "fixture_id");
       const timing = requireEnumValue(
         args.timing,
@@ -3897,7 +3911,6 @@ const tools: ToolDefinition[] = [
       required: ["fixture_id", "basis"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const fixtureId = requirePositiveInteger(args.fixture_id, "fixture_id");
       const basis = requireEnumValue(args.basis, "basis", ["h2h", "team"]);
       const categories = requireEnumArray(args.category, "category", MATCH_FACT_CATEGORIES);
@@ -3918,7 +3931,6 @@ const tools: ToolDefinition[] = [
       required: ["fixture_id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const fixtureId = requirePositiveInteger(args.fixture_id, "fixture_id");
       return getCommentaries(fixtureId);
     },
@@ -3937,7 +3949,6 @@ const tools: ToolDefinition[] = [
       required: ["league_id"],
     },
     async handler(args) {
-      await initializeReferenceData();
       const leagueId = requirePositiveInteger(args.league_id, "league_id");
       return getTotw(leagueId);
     },
@@ -4328,7 +4339,6 @@ async function getPrompt(name: string, args: Record<string, string>) {
     );
   }
 
-  await initializeReferenceData();
   return prompt.handler(args);
 }
 
