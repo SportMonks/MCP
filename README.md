@@ -28,7 +28,7 @@ This server exposes focused Sportmonks Football API tools for search, player/tea
 | `SPORTMONKS_LOG_FILE` | No | `<os.tmpdir()>/sportmonks-football-mcp.log` | Absolute path for the local tool-call log. Set to `off`, `none`, or empty to disable file logging |
 | `SPORTMONKS_DEBUG_URLS` | No | `off` | Set to `1` to log request paths to stderr. Query strings and search terms are omitted. |
 
-Without a token you can list tools and read the local guides. Calls that need football data fail locally until you set `SPORTMONKS_API_TOKEN` in your client's private environment and restart the server. The server sends its raw value in the `Authorization` header only to `api.sportmonks.com`. Never paste a token into chat.
+Without a token you can list tools, read the local guides and check API queries offline. Calls that need football data fail locally until you set `SPORTMONKS_API_TOKEN` in your client's private environment and restart the server. The server sends its raw value in the `Authorization` header only to `api.sportmonks.com`. Never paste a token into chat.
 
 Use one stdio process per user. Keep real credentials in private client settings or a secret manager. Keep them out of source control, shared workspace files, logs and screenshots.
 
@@ -502,18 +502,27 @@ Built-in limits / notes:
 
 ## Resources
 
-The server exposes two MCP Resources. Fetch them via `resources/read` (or `@`-mention in clients that support it, e.g. Claude Desktop, Cursor).
+Read resources with `resources/read`. Start with the small offline directory for a query check.
 
 | URI | MIME type | Content |
 | --- | --- | --- |
 | `sportmonks://documentation` | `text/plain` | Server overview: tool list, behavior notes, links to official Sportmonks docs |
-| `sportmonks://openapi` | `application/json` | Official Sportmonks Football OpenAPI spec (fetched fresh on every read) |
+| `sportmonks://openapi` | `application/json` | Full approved Sportmonks Football OpenAPI spec fetched on each read |
+| `sportmonks://reference` | `application/json` | Offline index of 170 published GET paths and a query-checking template |
+
+To check a path, append it to the reference URI and supply parameter, include and filter **names only**. Never send a complete URL, headers or credentials. Use the documented `{name}` placeholder for searches.
+
+```text
+sportmonks://reference/football/fixtures/123?parameters=include&includes=scores,xGFixture&filters=fixtureStates
+```
+
+Results follow input order. `listed` and `not_listed` describe this version of the catalogue. `unverified` covers incomplete metadata, `root_only` means only a nested relation's first segment was checked, and `above_documented_depth` means too many segments. For actual API requests separate includes with semicolons, as in `include=participants;scores`. The checker cannot test values, credentials, data availability or plan access.
 
 The reader accepts two reviewed Football catalogues for rollout and rollback. An incomplete or unrecognised download returns an upstream error. Tool discovery remains available.
 
 Before changing the alias, follow **Reviewing changes** in the OpenApi repository's `docs/sdk-contract.md`. The fingerprint covers `paths` and `components` including parameters, model fields, list order, string examples and legacy filter syntax. Even additions can require approval. Update `src/openapi-operations.ts` and the Go agent together. Test both files through the resource and reject an incomplete copy. The fingerprint checks catalogue completeness. Use the release verifier for exact file integrity.
 
-Claude Code does not auto-load resources — users attach them explicitly via `@`-mention when needed.
+Clients that support MCP resource templates can expand `sportmonks://reference/{+path}{?parameters,includes,filters}`. A client with a resource reader can read the sample URI directly.
 
 ## Observability
 
@@ -542,7 +551,7 @@ The server discards private API error text. A rejected token and denied access k
 | Token missing or rejected | Check `SPORTMONKS_API_TOKEN` in the client environment and restart. |
 | Denied include (5002) | Retry without optional includes and confirm access to the requested data. |
 | Denied endpoint (5007) or legacy plan (5009) | Check the account and API version in MySportmonks. |
-| Invalid request (400 or 422) or unavailable include (5001 or 5013) | Check the endpoint, parameter names and includes. |
+| Invalid request (400 or 422) or unavailable include (5001 or 5013) | Check the endpoint, parameter names and includes using the offline reference. |
 | Empty result | Check the ID, date window, fixture state and filters. Ask about coverage and account access separately. Some causes cannot be distinguished. |
 | Service outage | Retry later. If errors persist check the service status. |
 

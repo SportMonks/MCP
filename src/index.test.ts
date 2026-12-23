@@ -30,6 +30,7 @@ vi.mock("@modelcontextprotocol/sdk/types.js", () => ({
   CallToolRequestSchema: Symbol("CallToolRequestSchema"),
   ListToolsRequestSchema: Symbol("ListToolsRequestSchema"),
   ListResourcesRequestSchema: Symbol("ListResourcesRequestSchema"),
+  ListResourceTemplatesRequestSchema: Symbol("ListResourceTemplatesRequestSchema"),
   ReadResourceRequestSchema: Symbol("ReadResourceRequestSchema"),
   ListPromptsRequestSchema: Symbol("ListPromptsRequestSchema"),
   GetPromptRequestSchema: Symbol("GetPromptRequestSchema"),
@@ -3317,7 +3318,7 @@ describe("Resources", () => {
     globalThis.fetch = originalFetch;
   });
 
-  it("lists the documentation and openapi resources", () => {
+  it("lists the documentation, OpenAPI and offline resources", () => {
     expect(resources).toEqual([
       {
         uri: "sportmonks://documentation",
@@ -3332,6 +3333,7 @@ describe("Resources", () => {
           "OpenAPI specification for the Sportmonks Football API 3.0. Fetched on read.",
         mimeType: "application/json",
       },
+      expect.objectContaining({ uri: "sportmonks://reference", mimeType: "application/json" }),
     ]);
   });
 
