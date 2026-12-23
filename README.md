@@ -32,7 +32,7 @@ The server sends the token in the `Authorization` header and keeps it out of req
 
 ## Installation
 
-The published npm binary works with any MCP client. Each example below fetches the package on first run (via `npx -y`) and starts the server; no manual install required.
+The server supports Node.js 18 and newer. Use a current Node.js LTS release. The examples below run the published npm package. For changes in a local checkout, follow [Install from source](#install-from-source).
 
 ### Claude Code CLI
 
@@ -95,12 +95,12 @@ claude mcp add sportmonks-football \
 For contributing or running against unreleased changes:
 
 ```bash
-npm install
+npm ci --ignore-scripts
 npm run build
-SPORTMONKS_API_TOKEN="your-token" node dist/index.js
+node dist/index.js
 ```
 
-Point your MCP client at the compiled entrypoint (`node /absolute/path/to/dist/index.js`) instead of the `npx` command.
+Point your MCP client at the compiled entrypoint with `node /absolute/path/to/dist/index.js`. For local development, `npm run --silent dev` compiles the source before launching and keeps npm messages out of the protocol stream.
 
 ## Available Tools
 
