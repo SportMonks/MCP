@@ -194,7 +194,7 @@ describe("Tool Registry", () => {
     expect(toolMap.get("get_venue")?.inputSchema.required).toEqual(["id"]);
     expect(toolMap.get("get_rivals")?.inputSchema.required).toEqual(["team_id"]);
     expect(toolMap.get("get_squad")?.inputSchema.required).toEqual(["team_id"]);
-    expect(toolMap.get("get_matches")?.inputSchema.required).toEqual(["id", "type"]);
+    expect(toolMap.get("get_matches")?.inputSchema.required).toEqual([]);
     expect(toolMap.get("get_match_preview")?.inputSchema.required).toEqual(["id"]);
     expect(toolMap.get("get_fixture_details")?.inputSchema.required).toEqual(["fixture_id"]);
     expect(toolMap.get("get_standings")?.inputSchema.required).toEqual(["id"]);
@@ -1300,9 +1300,6 @@ describe("Tool Handlers", () => {
 
     globalThis.fetch = mockFetchJson(
       {
-        data: { id: 14, name: "Arsenal" },
-      },
-      {
         data: [
           {
             id: 1001,
@@ -1336,7 +1333,7 @@ describe("Tool Handlers", () => {
     expect(parsed.meta).toMatchObject({ returned: 1, cap: MAX_MATCH_RESULTS, possibly_more: false });
 
     const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
-    const calledUrl = new URL(fetchMock.mock.calls[1][0]);
+    const calledUrl = new URL(fetchMock.mock.calls[0][0]);
 
     expect(calledUrl.pathname).toBe("/v3/football/fixtures/between/2026-04-08/2026-04-22/14");
     expect(calledUrl.searchParams.get("include")).toBe("participants;league;scores;state");
@@ -1346,9 +1343,6 @@ describe("Tool Handlers", () => {
 
   it("get_matches uses inplay livescores with the exact league filter for live league matches", async () => {
     globalThis.fetch = mockFetchJson(
-      {
-        data: { id: 501, name: "Premiership" },
-      },
       {
         data: [
           {
@@ -1387,7 +1381,7 @@ describe("Tool Handlers", () => {
     expect(parsed.meta).toMatchObject({ returned: 1, cap: MAX_MATCH_RESULTS, possibly_more: false });
 
     const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
-    const calledUrl = new URL(fetchMock.mock.calls[1][0]);
+    const calledUrl = new URL(fetchMock.mock.calls[0][0]);
 
     expect(calledUrl.pathname).toBe("/v3/football/livescores/inplay");
     expect(calledUrl.searchParams.get("filters")).toBe("fixtureLeagues:501");
@@ -3657,8 +3651,6 @@ describe("Prompt Handlers", () => {
           venue: { name: "Emirates Stadium" },
         },
       },
-      // fetchMatches → entity reference GET /teams/14
-      { data: { id: 14, name: "Arsenal" } },
       // fetchMatches → GET /fixtures/between/...
       {
         data: [

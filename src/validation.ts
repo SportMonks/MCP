@@ -203,3 +203,13 @@ export function requireDateString(value: unknown, fieldName: string) {
 
   return trimmed;
 }
+
+// API3 enforces a maximum offset for page-based requests.
+export const MAX_PAGE_OFFSET = 20_000;
+
+export function requirePageOffset(page: number, limit: number) {
+  if ((page - 1) * limit > MAX_PAGE_OFFSET) {
+    throw new SportmonksToolError("validation_error", "Page exceeds the supported offset.",
+      "Use an earlier page or narrow the request.");
+  }
+}

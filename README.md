@@ -110,7 +110,7 @@ Point your MCP client at the compiled entrypoint with `node /absolute/path/to/di
 
 ### Response shapes
 
-List-style tools (`search`, `get_matches`, `get_squad`, `get_standings`, `get_topscorers`, `get_odds`, `get_season_stats`, `get_fixture_lineup_stats`, `get_transfers`, `get_match_facts`) return a `{ data, meta }` envelope where `meta` contains `returned`, `cap`, and `possibly_more`. Use `meta.possibly_more` to detect upstream or local truncation. `get_matches` also exposes `meta.date_window` for non-live timeframes, the two stats tools (`get_season_stats`, `get_fixture_lineup_stats`) expose `meta.stat_types` with the applied stat filter, `get_match_facts` exposes `meta.basis`, `meta.category`, and `meta.scope` with the applied filters, and `get_odds` sets `meta.empty_reason` on empty results to say why they are empty.
+List tools return `{ data, meta }`. Check `meta.returned`, `meta.cap` and `meta.possibly_more`. Where available, use `meta.next_page`. A null cap means the tool imposes no row limit. For Match Facts with `basis=both`, each of the two views has its own envelope. Statistics report the applied `meta.stat_types`. Odds report `meta.empty_reason` for empty data. On empty searches or match lists, check `meta.next_step` for what to try next.
 
 `get_pressure_index` also returns a `{ data, meta }` envelope, but `meta` carries `returned`, `cap`, `possibly_more`, and the applied `mode`; its `data` is mode-dependent (summary aggregates or a per-minute timeline) rather than a flat list. `get_fixture_news` returns a `{ data, meta }` envelope too, with `data` carrying `prematch`/`postmatch` article arrays and `meta` = `{ timing, returned: { per type } }`. `get_rivals` returns a `{ data, meta }` envelope where `meta` = `{ team_id, returned }`. `get_commentaries` returns a `{ data, meta }` envelope where `data` is a flat list of key-moment lines (`{ minute, comment, is_goal }`) and `meta` = `{ fixture_id, returned }`. `get_totw` returns a flat object `{ league_id, round, formation, players, meta }` (the 11-player selection in `players`) where `meta` = `{ returned, scope, league_id, round_id }`.
 
@@ -214,21 +214,24 @@ Output:
 
 ### `get_matches`
 
-Get matches for a team or league.
+Get scores, status, teams and kick-off times. For example, with the team ID known, this request asks for the latest five completed matches.
 
-Inputs:
-- `id` (required)
-- `type` (required): `team`, `league`
-- `timeframe` (optional): `live`, `historic`, `upcoming` (default)
+```json
+{ "type": "team", "id": 14, "timeframe": "finished", "limit": 5 }
+```
 
-Output:
+| Input | Meaning |
+| --- | --- |
+| `type` and `id` | Supply together for a `team` or `league`. Omit both for all live games or an explicit calendar window. |
+| `timeframe` | `upcoming` defaults to today through 14 days ahead. `historic` covers the previous 30 days through today and can include unplayed fixtures. `finished` uses the last 100 days and the [completion state IDs](https://docs.sportmonks.com/v3/tutorials-and-guides/tutorials/includes/states) 5, 7 and 8. `live` returns in-play games. |
+| `opponent_id` | Another team for completed head-to-head matches. Use with a team ID and no timeframe, `historic` or `finished`. This endpoint uses all available history unless you specify dates. |
+| `date` or `start_date` and `end_date` | Use YYYY-MM-DD. Explicit dates replace the default window. Dates are incompatible with live games. For league and all-fixture searches the dates can be at most 100 days apart. |
+| `timezone` | IANA name such as `Europe/Amsterdam`. Sets calendar boundaries and API times. If omitted, default windows use the server's local day and the API uses its own default timezone. |
+| `limit` and `page` | 1–50 rows, default 20. Pages start at 1. Live and head-to-head results are paged locally after filtering. |
+
 Each row keeps `id`, `home_team`, `away_team`, `starting_at`, `state` and `league`. It adds `home_team_id`, `away_team_id`, `state_id` and `scores` with `home` and `away`. Zero is a score. A missing current score or unplayed match gives null. Use the state ID to distinguish pending games from penalties.
-- For `upcoming` and `historic` timeframes, `meta.date_window` reports the `{ start, end }` range queried
 
-Built-in limits:
-- `upcoming`: next 14 days, max 20 fixtures
-- `historic`: last 30 days, max 20 fixtures
-- `live`: max 20 fixtures
+Follow `meta.next_page` when present. `meta.date_window` shows the selected dates. For an older game widen a team's range or move the window earlier. At the API offset limit of 20,000, narrow the window to continue.
 
 ### `get_match_preview`
 

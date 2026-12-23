@@ -60,11 +60,7 @@ tail -f /tmp/sportmonks-football-mcp.log | jq 'select(.duration_ms > 1000)'
 Get-Content -Wait $env:TEMP\sportmonks-football-mcp.log | Where-Object { $_ -match '"duration_ms":[0-9]{4,}' }
 ```
 
-Typical durations on a healthy connection:
-- Simple entity lookups (`get_team`, `get_league`): 100-400 ms
-- List endpoints (`get_matches`, `get_standings`): 300-900 ms
-- `get_match_preview`: 500-1500 ms (two upstream calls)
-- `get_fixture_details` with all includes: 400-1200 ms
+Validate the request count alongside the duration. A known team's five finished results on one page normally need just one fixture request. No type lookup is needed when labels are already present. An empty collection may need an entity existence check. A missing type or state label can trigger the first dictionary read.
 
 Each API request has a 20-second timeout. A tool call may make more than one request.
 
@@ -94,9 +90,8 @@ When `error_kind` is `upstream_error` or `not_found`, use this to know which Spo
 | `get_referee` | `/football/referees/{id}?include=nationality;country` (nationality falls back to country; referees have no team) |
 | `get_venue` | `/football/venues/{id}?include=country;city` (full record: capacity, surface, address, coordinates from latitude/longitude) |
 | `get_squad` | `/football/squads/teams/{team_id}` or `/football/squads/seasons/{season_id}/teams/{team_id}` |
-| `get_matches` (upcoming/historic, team) | `/football/fixtures/between/{start}/{end}/{team_id}` |
-| `get_matches` (upcoming/historic, league) | `/football/fixtures/between/{start}/{end}` + `fixtureLeagues:{id}` filter |
-| `get_matches` (live) | `/football/livescores/inplay` |
+| `get_matches` | `/football/fixtures/between/{start}/{end}` with an optional team ID segment, or `/football/fixtures/date/{date}`. Leagues use `fixtureLeagues` and finished results use `fixtureStates:5,7,8`. |
+| `get_matches` with `live` or `opponent_id` | `/football/livescores/inplay` or `/football/fixtures/head-to-head/{a}/{b}`. Results are filtered and paged locally. |
 | `get_match_preview` | `/football/fixtures/{id}?include=participants;state` followed by `/football/fixtures/head-to-head/{a}/{b}` |
 | `get_fixture_details` | `/football/fixtures/{id}` (with `include=predictions`, the whole request requires the predictions add-on; a missing add-on surfaces as `authentication_error`. The `xg` include maps to the `xGFixture` relation; the `referees` include maps to `referees.referee`; the `tv_stations` include maps to `tvStations.tvStation;tvStations.country` — pivot rows are one per station per broadcast country, grouped MCP-side by country name with per-country name dedupe) |
 | `get_standings` | `/football/standings/live/leagues/{id}` first (`include=participant;details;group;round`). An empty result or plain 404 triggers `/football/leagues/{id}?include=currentseason` then `/football/standings/seasons/{current_season_id}` (same includes). Include errors 5001 and 5013 stop the lookup. Group and round appear per row, with group-stage rows sorted by group then position. |

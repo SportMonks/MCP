@@ -17,7 +17,8 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { CURRENT_CATALOGUE, PREVIOUS_CATALOGUE } from "./openapi-operations.js";
 import { jsonResponse, secondsHeader, SportmonksToolError, type ToolDefinition, type ToolResponse } from "./tool.js";
-import { toSnakeCaseKey, requireNonEmptyString, requirePositiveInteger, requireEnumValue, requireOptionalPositiveInteger, requirePositiveIntegerWithMaximum, requireEnumArray, requireOptionalStatTypes, requireOptionalPositiveIntegerArray, requireDateString } from "./validation.js";
+import { MAX_PAGE_OFFSET, toSnakeCaseKey, requireNonEmptyString, requirePositiveInteger, requireEnumValue, requireOptionalPositiveInteger, requirePositiveIntegerWithMaximum, requireEnumArray, requireOptionalStatTypes, requireOptionalPositiveIntegerArray, requireDateString } from "./validation.js";
+import { matchQuery, matchInputs, MAX_MATCH_RESULTS, UPCOMING_WINDOW_DAYS } from "./match-query.js";
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -26,7 +27,6 @@ const CORE_API_BASE_URL = "https://api.sportmonks.com/v3/core";
 const OPENAPI_SPEC_URL = "https://static.sportmonks.com/openapi_spec.json";
 const SPORTMONKS_SERVER_VERSION = "1.5.0";
 const MAX_SEARCH_RESULTS = 25;
-const MAX_MATCH_RESULTS = 20;
 const DEFAULT_ODDS_RESULTS = 50;
 const MAX_ODDS_RESULTS = 200;
 
@@ -113,8 +113,6 @@ const MATCH_FACT_CATEGORIES = [
   "coaches",
   "statistic_comparisons",
 ] as const;
-const UPCOMING_WINDOW_DAYS = 14;
-const HISTORIC_WINDOW_DAYS = 30;
 const API_TIMEOUT_MS = 20_000;
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -122,8 +120,6 @@ const API_TIMEOUT_MS = 20_000;
 type ParamValue = string | number | boolean | undefined;
 type SearchEntityType = "player" | "team" | "league" | "coach" | "referee" | "venue" | "all";
 type EntityType = "player" | "team" | "league" | "coach" | "referee" | "venue";
-type MatchEntityType = "team" | "league";
-type MatchTimeframe = "live" | "historic" | "upcoming";
 type FixtureDetailInclude =
   | "lineups"
   | "events"
@@ -1459,85 +1455,53 @@ async function getRivals(teamId: number) {
   return jsonResponse({ data, meta });
 }
 
-async function fetchMatches(id: number, type: MatchEntityType, timeframe: MatchTimeframe) {
-  await getEntityReference(id, type);
-
-  if (timeframe === "live") {
-    const params: Record<string, ParamValue> = {
-      include: "participants;league;scores;state",
-    };
-
-    if (type === "league") {
-      params.filters = `fixtureLeagues:${id}`;
+async function fetchMatches(args: Record<string, unknown>, knownEntity = false) {
+  const q = matchQuery(args);
+  let payload: unknown;
+  try {
+    payload = await apiRequest(q.endpoint, q.params);
+  } catch (error) {
+    if (q.params.timezone && error instanceof SportmonksToolError && error.kind === "validation_error" &&
+        (error.apiCode === undefined || error.apiCode === 5006)) {
+      throw new SportmonksToolError("validation_error", "Sportmonks rejected a query parameter.",
+        "Check the timezone. Try UTC or a current IANA name, then check the dates and filters.", error.apiCode);
     }
-
-    const payload = await apiRequest("/livescores/inplay", params);
-    const upstreamHasMore = getBoolean(payload, ["pagination", "has_more"]);
-    const filtered = getResponseItems(payload).filter((record) =>
-      type === "league"
-        ? true
-        : toRecordArray(readPath(record, ["participants"])).some(
-            (participant) => getNumber(participant, ["id"]) === id,
-          ),
-    );
-    await ensureMissingStates(filtered);
-    const data = filtered.slice(0, MAX_MATCH_RESULTS).map(mapMatch).filter(isUsableMatchRow);
-    const truncatedHere = filtered.length > data.length;
-    return {
-      data,
-      meta: buildListMeta(data.length, MAX_MATCH_RESULTS, upstreamHasMore === true || truncatedHere),
-    };
+    throw error;
   }
-
-  const today = startOfLocalDay();
-  const startDate =
-    timeframe === "upcoming"
-      ? getLocalDateString(today)
-      : getLocalDateString(addDays(today, -HISTORIC_WINDOW_DAYS));
-  const endDate =
-    timeframe === "upcoming"
-      ? getLocalDateString(addDays(today, UPCOMING_WINDOW_DAYS))
-      : getLocalDateString(today);
-  const order = timeframe === "upcoming" ? "asc" : "desc";
-
-  const endpoint =
-    type === "team"
-      ? `/fixtures/between/${startDate}/${endDate}/${id}`
-      : `/fixtures/between/${startDate}/${endDate}`;
-
-  const params: Record<string, ParamValue> = {
-    include: "participants;league;scores;state",
-    per_page: MAX_MATCH_RESULTS,
-  };
-
-  if (timeframe === "historic") {
-    params.order = order;
+  const fixtures = getResponseItems(payload);
+  await ensureMissingStates(fixtures);
+  const rows = fixtures.map(mapMatch).filter(isUsableMatchRow).filter(row => {
+    if (q.live && q.type === "team") return row.home_team_id === q.id || row.away_team_id === q.id;
+    if (q.opponent && q.window) {
+      // The API serialises starting_at in the requested timezone.
+      const day = row.starting_at?.slice(0, 10);
+      return !!day && day >= q.window.start && day <= q.window.end;
+    }
+    return true;
+  });
+  // Missing entities sometimes give empty collections. Never probe a nonempty result.
+  if (!rows.length && q.id && q.type && !knownEntity) {
+    await getEntityReference(q.id, q.type);
+    if (q.opponent) await getEntityReference(q.opponent, "team");
   }
-
-  if (type === "league") {
-    params.filters = `fixtureLeagues:${id}`;
-  }
-
-  const payload = await apiRequest(endpoint, params);
-  const upstreamHasMore = getBoolean(payload, ["pagination", "has_more"]);
-  const items = getResponseItems(payload);
-  await ensureMissingStates(items);
-  const data = items.slice(0, MAX_MATCH_RESULTS).map(mapMatch).filter(isUsableMatchRow);
-  const truncatedHere = items.length > data.length;
+  const offset = q.localPage ? (q.page - 1) * q.limit : 0;
+  const data = rows.slice(offset, offset + q.limit);
+  const more = q.localPage ? rows.length > offset + data.length : getBoolean(payload, ["pagination", "has_more"]);
+  const possiblyMore = more ?? (rows.length >= q.limit);
   return {
     data,
-    meta: buildListMeta(
-      data.length,
-      MAX_MATCH_RESULTS,
-      upstreamHasMore === true || truncatedHere,
-      { start: startDate, end: endDate },
-    ),
+    meta: {
+      ...buildListMeta(data.length, q.limit, more, q.window),
+      page: q.page,
+      next_page: possiblyMore && (q.localPage || q.page * q.limit <= MAX_PAGE_OFFSET) ? q.page + 1 : null,
+      possibly_more: possiblyMore,
+      timezone: q.params.timezone,
+      ...(!data.length && {
+        next_step: q.page > 1 ? "Check an earlier page. A live result set can change between calls."
+          : "No matches returned. Check the dates, timezone, IDs and league access. The exact cause is unknown.",
+      }),
+    },
   };
-}
-
-async function getMatches(id: number, type: MatchEntityType, timeframe: MatchTimeframe) {
-  const { data, meta } = await fetchMatches(id, type, timeframe);
-  return jsonResponse(listResponse(data, meta));
 }
 
 function needsPositionLabels(record: JsonRecord) {
@@ -3461,37 +3425,10 @@ const tools: ToolDefinition[] = [
   },
   {
     name: "get_matches",
-    description: "Get upcoming, live, or historic matches for a team id or league id.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        id: {
-          type: "integer",
-          description: "Sportmonks team id or league id.",
-        },
-        type: {
-          type: "string",
-          enum: ["team", "league"],
-          description: "Whether the id refers to a team or a league.",
-        },
-        timeframe: {
-          type: "string",
-          enum: ["live", "historic", "upcoming"],
-          description: "Timeframe to fetch. Defaults to 'upcoming'.",
-        },
-      },
-      required: ["id", "type"],
-    },
+    description: "Scores, teams and status for a team, league or date. Use live for all matches in play or opponent_id for head-to-head. Follow meta.next_page.",
+    inputSchema: matchInputs,
     async handler(args) {
-      const id = requirePositiveInteger(args.id, "id");
-      const type = requireEnumValue(args.type, "type", ["team", "league"]);
-      const timeframe = requireEnumValue(
-        args.timeframe,
-        "timeframe",
-        ["live", "historic", "upcoming"],
-        "upcoming",
-      );
-      return getMatches(id, type, timeframe);
+      return jsonResponse(await fetchMatches(args));
     },
   },
   {
@@ -3992,6 +3929,16 @@ Explore
 
 - Use search with a specific type when possible. Exact names come first within the fetched
   pages. Check the country or ask for an ID when names are ambiguous. The cap is 25.
+- For a team's latest five results call get_matches with type=team, its id, timeframe=finished
+  and limit=5. This covers 100 days. For older results supply start_date and end_date.
+  The historic window is 30 days through today and may include unplayed games.
+  Upcoming defaults to 14 days ahead. Pass an IANA timezone for local dates.
+- For all in-play games use timeframe=live alone. For head-to-head results provide
+  type=team, id and opponent_id. For one day give date. For a league supply type and id.
+  Non-team ranges allow up to 100 days between dates. Check state and scores.
+  A null score is unknown. A score of zero is a value.
+- get_matches defaults to 20 results and accepts up to 50. Check meta.next_page.
+  For other lists check meta.possibly_more before claiming completeness.
 - Prediction probabilities use a 0 to 100 scale. value_bets includes only flagged bets
   and can be empty. Bet codes 1, X and 2 mean home win, draw and away win.
 - get_match_facts with basis=both returns h2h and team views from the same pages.
@@ -4240,7 +4187,7 @@ const prompts: PromptDefinition[] = [
       const teamId = requirePositiveInteger(args.team_id, "team_id");
 
       const entity = await fetchEntity(teamId, "team");
-      const { data: matches } = await fetchMatches(teamId, "team", "upcoming");
+      const { data: matches } = await fetchMatches({ id: teamId, type: "team" }, true);
 
       const lines: string[] = [
         "Use the Sportmonks data below to write a concise team overview. Do not invent facts that are not present.",
@@ -4306,7 +4253,7 @@ const prompts: PromptDefinition[] = [
       const [entity, standingsEnvelope, matchesEnvelope] = await Promise.all([
         fetchEntity(leagueId, "league"),
         fetchStandings(leagueId),
-        fetchMatches(leagueId, "league", "upcoming"),
+        fetchMatches({ id: leagueId, type: "league" }, true),
       ]);
       const standings = standingsEnvelope.data;
       const matches = matchesEnvelope.data;

@@ -56,6 +56,18 @@ describe("focused lookups", () => {
     expect(url(3).pathname).toBe("/v3/core/types");
   });
 
+  it("loads states only when omitted and never caches live scores", async () => {
+    const fixture = { id: 8, state_id: 2, participants: [{ id: 1, meta: { location: "home" } }] };
+    for (let goals = 0; goals < 2; goals++) {
+      reply([{ ...fixture, scores: [{ description: "CURRENT", participant_id: 1, score: { goals } }] }]);
+      if (!goals) reply([{ id: 2, short_name: "LIVE" }]);
+      const r = await call("get_matches", { timeframe: "live" });
+      expect(r.data[0]).toMatchObject({ scores: { home: goals }, state: "LIVE" });
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(url(1).pathname).toBe("/v3/football/states");
+  });
+
   it("puts exact names before the cutoff and exposes both countries for clarification", async () => {
     const similar = Array.from({ length: 28 }, (_, index) => ({ id: index + 100, name: "A Super League " + index }));
     reply([...similar, { id: 1, name: "Super League", country: { name: "Switzerland" } },
